@@ -2,10 +2,12 @@
   import { invoke } from "@tauri-apps/api/core";
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
-  import { createMeasurer, wrapDocument } from "$lib/reader";
+  import { createMeasurer, formatRecency, wrapDocument } from "$lib/reader";
+  import { readCachedProgress } from "$lib/progressStore";
+  import { applyNightTheme, resolveNight, setNightManual } from "$lib/night";
   import { currentBook, currentDoc } from "$lib/store";
   import Icon from "$lib/Icon.svelte";
-  import type { BookInfo, Progress } from "$lib/types";
+  import type { BookInfo, Chapter, FlowDocument, HistoryEntry, Progress } from "$lib/types";
 
   // M0：验证前后端是否调通（后端 greet 命令）
   let backend = $state("连接中…");
@@ -19,7 +21,21 @@
   let font = $state("宋体");
   const HOME_FONTS = ["宋体", "黑体", "楷体", "圆体"];
 
+  // v4.3 §1：阅读记录（最近读过的章节，点一条回到当时位置继续读）。
+  let historyItems = $state<
+  { chapter: string; para_index: number; para_pos: number; line_index: number; updated_at: number; para_total: number }[]
+>([]);
+  // v4.3 §5：夜间模式入口（首页也能切换）。
+  let night = $state(false);
+
+  function toggleNightHome() {
+    night = setNightManual(!night);
+  }
+
   onMount(async () => {
+    // v4.3 §5：夜间模式偏好（手动优先，自动按时间）。
+    night = resolveNight();
+    applyNightTheme();
     try {
       const saved = localStorage.getItem("flowreader-font");
       const map: Record<string, string> = {
@@ -42,10 +58,12 @@
       book = books[0] ?? null;
       if (book) {
         currentBook.set(book);
-        const saved = await invoke<Progress | null>("load_progress", {
+        const savedRaw = await invoke<Progress | null>("load_progress", {
           bookId: book.id,
         }).catch(() => null);
-        const doc = await invoke("load_document", { source: book.id });
+        // v4.3 §1：后端无进度时用本地缓存兜底（网页预览模式）。
+        const saved = savedRaw ?? readCachedProgress(book.id);
+        const doc = (await invoke("load_document", { source: book.id })) as FlowDocument;
         currentDoc.set(doc as never);
         const measure = createMeasurer(22, '"Noto Serif SC", "Songti SC", serif');
         const lines = wrapDocument(doc as never, measure, 640);
@@ -54,6 +72,42 @@
           progressLine = saved.line_index;
           speed = saved.speed || 1.2;
           progressPct = Math.round(((saved.line_index + 1) / Math.max(1, totalLines)) * 100);
+        }
+        // v4.3 §1：阅读记录——后端/缓存的 history，没有时用当前进度拼一条。
+        const chapterOf = (para: number): Chapter | null => {
+          let cur: Chapter | null = null;
+          for (const c of doc.chapters ?? []) {
+            if (c.start_para <= para) cur = c;
+            else break;
+          }
+          return cur;
+        };
+        const toItem = (h: HistoryEntry) => {
+          const ch = chapterOf(h.para_index);
+          return {
+            chapter: h.chapter,
+            para_index: h.para_index,
+            para_pos: ch ? h.para_index - ch.start_para + 1 : h.para_index + 1,
+            line_index: h.line_index,
+            updated_at: h.updated_at,
+            para_total: ch ? ch.end_para - ch.start_para + 1 : 0,
+          };
+        };
+        if (saved?.history && saved.history.length > 0) {
+          historyItems = saved.history.map(toItem);
+        } else if (saved) {
+          const ch = chapterOf(saved.line_index >= 0 ? (lines[saved.line_index]?.paraIndex ?? 0) : 0);
+          const para = lines[saved.line_index]?.paraIndex ?? 0;
+          historyItems = [
+            {
+              chapter: ch?.title ?? "继续阅读",
+              para_index: para,
+              para_pos: ch ? para - ch.start_para + 1 : para + 1,
+              line_index: saved.line_index,
+              updated_at: saved.updated_at,
+              para_total: ch ? ch.end_para - ch.start_para + 1 : 0,
+            },
+          ];
         }
       }
     } catch {
@@ -64,12 +118,22 @@
   function openReader() {
     void goto("/reader?book=politics-2027");
   }
+
+  function continueFrom(item: { para_index: number }) {
+    void goto(`/reader?book=politics-2027&para=${item.para_index}`);
+  }
 </script>
 
 <main class="page">
   <header class="topbar">
     <div class="brand"><span class="dot-active"></span> FlowReader</div>
-    <div class="topbar-sub">今日阅读 · 15 分钟目标</div>
+    <div class="topbar-right">
+      <span class="topbar-sub">今日阅读 · 15 分钟目标</span>
+      <!-- v4.3 §5：夜间模式入口（首页也能切换）。 -->
+      <button class="night-btn" class:on={night} onclick={toggleNightHome} aria-label="夜间模式">
+        <Icon name="night" size={15} /> 夜间
+      </button>
+    </div>
   </header>
 
   <section class="grid">
@@ -144,6 +208,33 @@
       <p class="eyebrow"><Icon name="settings" size={14} /> 后端状态</p>
       <p class="muted">{backend}</p>
     </article>
+  </section>
+
+  <!-- v4.3 §1：阅读记录——最近读过的章节，点一条回到当时位置继续读。 -->
+  <section class="bento history">
+    <p class="eyebrow"><Icon name="history" size={14} /> 阅读记录</p>
+    {#if historyItems.length > 0}
+      <ul class="history-list">
+        {#each historyItems as h}
+          <li>
+            <button class="history-item" onclick={() => continueFrom(h)}>
+              <span class="history-main">
+                <span class="history-chapter">{h.chapter}</span>
+                <span class="muted">
+                  {#if h.para_total > 0}
+                    读到第 {h.para_pos} / {h.para_total} 段 ·
+                  {/if}
+                  {formatRecency(h.updated_at)}
+                </span>
+              </span>
+              <span class="history-go"><Icon name="chevron-right" size={16} /></span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="muted">还没有阅读记录。开始读一会儿，这里会出现你读过的章节。</p>
+    {/if}
   </section>
 </main>
 
@@ -274,5 +365,76 @@
   input[type="range"] {
     width: 100%;
     accent-color: var(--accent);
+  }
+
+  /* v4.3 §5：首页夜间切换按钮（胶囊样式，与阅读页一致）。 */
+  .night-btn {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .night-btn.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  /* v4.3 §1：阅读记录区 */
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .history {
+    margin-top: var(--gap);
+  }
+
+  .history-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .history-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--surface-2);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    text-align: left;
+    color: var(--text);
+  }
+
+  .history-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .history-chapter {
+    font-weight: 600;
+    font-size: 15px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .history-go {
+    color: var(--text-3);
+    flex-shrink: 0;
   }
 </style>

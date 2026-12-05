@@ -2,6 +2,8 @@
 // Node 24 可直接运行 .ts（类型擦除）；reader.ts 为纯逻辑，无 DOM 依赖。
 import {
   FocusStepper,
+  formatRecency,
+  snapWordWindow,
   splitFocusUnits,
   stepToward,
 } from "../src/lib/reader.ts";
@@ -116,6 +118,43 @@ console.log("splitFocusUnits 回归（v4.1 §2：中文每单元 1–2 字）：
       JSON.stringify(["Hello", "world,", "this", "is", "a", "test."]),
     JSON.stringify(en),
   );
+}
+
+// v4.3 §3：传送带字符窗口按单词边界切分，绝不从单词中间截断。
+console.log("snapWordWindow：");
+{
+  const text = "Hello world, this is a test.";
+  // 窗口起在 "world" 中间（第 8 个字符是 'r'）→ 起点退到词首 6。
+  const w1 = snapWordWindow(text, 8, 12);
+  check("起点退到词首", w1.start === 6, JSON.stringify(w1));
+  // 窗口止在 "world" 中间（第 9 个字符是 'l'）→ 终点扩到词尾 11。
+  const w2 = snapWordWindow(text, 0, 9);
+  check("终点扩到词尾", w2.end === 11, JSON.stringify(w2));
+  // 窗口起止都在空格上 → 不动。
+  const w3 = snapWordWindow(text, 5, 12);
+  check("边界在空格上不动", w3.start === 5 && w3.end === 12, JSON.stringify(w3));
+  // 整个单词被窗口盖住 → 不动。
+  const w4 = snapWordWindow(text, 6, 11);
+  check("整词窗口不动", w4.start === 6 && w4.end === 11, JSON.stringify(w4));
+  // 中文按字切（无空格）：起点在字中不退（字即边界）。
+  const cn = "马克思主义的基本立场";
+  const w5 = snapWordWindow(cn, 3, 7);
+  check("中文按字切", w5.start === 3 && w5.end === 7, JSON.stringify(w5));
+  // 末尾：窗口止在最后一个词中间 → 扩到词尾（词后句点不算词内字符）。
+  const w6 = snapWordWindow(text, 24, 27);
+  check("末尾扩到词尾", w6.end === 27, JSON.stringify(w6));
+}
+
+// v4.3 §1：相对时间文案。
+console.log("formatRecency：");
+{
+  const now = Math.floor(Date.now() / 1000);
+  const today = formatRecency(now);
+  check("今天", today.startsWith("今天 "), today);
+  const yesterday = formatRecency(now - 86400);
+  check("昨天", yesterday.startsWith("昨天 "), yesterday);
+  const old = formatRecency(now - 86400 * 5);
+  check("更早显示月日", /^\d+月\d+日 \d{2}:\d{2}$/.test(old), old);
 }
 
 if (failures > 0) {

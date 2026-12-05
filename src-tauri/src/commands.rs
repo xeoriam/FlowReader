@@ -36,6 +36,33 @@ pub struct Progress {
     /// 回顾节点用户态（v4.2 §2：改名/软删除随进度保存；旧进度文件缺失时为空）。
     #[serde(default)]
     pub nodes: Vec<NodeState>,
+    /// 书签（v4.3 §1：随进度保存；旧进度文件缺失时为空）。
+    #[serde(default)]
+    pub bookmarks: Vec<Bookmark>,
+    /// 阅读记录（v4.3 §1：最近读过的章节，最多 10 条；旧进度文件缺失时为空）。
+    #[serde(default)]
+    pub history: Vec<HistoryEntry>,
+}
+
+/// 书签：当前段存一条，可写一句备注（与前端 Bookmark 一一对应）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub id: String,
+    pub para_index: usize,
+    pub line_index: usize,
+    /// 一句备注（空字符串 = 无备注）。
+    #[serde(default)]
+    pub note: String,
+    pub created_at: i64,
+}
+
+/// 阅读记录条目：最近读过的章节（与前端 HistoryEntry 一一对应）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub chapter: String,
+    pub para_index: usize,
+    pub line_index: usize,
+    pub updated_at: i64,
 }
 
 /// 回顾节点的用户态：自定义名与软删除（与前端 NodeState 一一对应）。
@@ -220,5 +247,55 @@ mod tests {
         let n: NodeState = serde_json::from_str(r#"{"id":"node-9"}"#).unwrap();
         assert_eq!(n.custom_name, None);
         assert!(!n.deleted);
+    }
+
+    fn sample_progress_v43() -> Progress {
+        let mut p = sample_progress();
+        p.bookmarks = vec![Bookmark {
+            id: "bm-1".to_string(),
+            para_index: 10,
+            line_index: 42,
+            note: "高频考点".to_string(),
+            created_at: 1764940000,
+        }];
+        p.history = vec![HistoryEntry {
+            chapter: "第二章 世界的物质性及发展规律".to_string(),
+            para_index: 10,
+            line_index: 42,
+            updated_at: 1764940000,
+        }];
+        p
+    }
+
+    #[test]
+    fn progress_with_bookmarks_and_history_round_trips() {
+        let p = sample_progress_v43();
+        let text = serde_json::to_string(&p).unwrap();
+        let back: Progress = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.bookmarks.len(), 1);
+        assert_eq!(back.bookmarks[0].note, "高频考点");
+        assert_eq!(back.bookmarks[0].para_index, 10);
+        assert_eq!(back.history.len(), 1);
+        assert_eq!(back.history[0].chapter, "第二章 世界的物质性及发展规律");
+        assert_eq!(back.history[0].updated_at, 1764940000);
+    }
+
+    #[test]
+    fn old_progress_without_bookmarks_or_history_defaults_to_empty() {
+        // v4.3 之前的进度文件没有 bookmarks/history 字段：必须能读，且默认为空。
+        let text = r#"{"book_id":"politics-2027","line_index":10,"speed":1.0,"updated_at":1764940000,"ambience":null,"nodes":[]}"#;
+        let back: Progress = serde_json::from_str(text).unwrap();
+        assert_eq!(back.bookmarks.len(), 0);
+        assert_eq!(back.history.len(), 0);
+    }
+
+    #[test]
+    fn bookmark_note_defaults_to_empty() {
+        // 只给 id/位置的书签：备注默认为空字符串。
+        let b: Bookmark = serde_json::from_str(
+            r#"{"id":"bm-9","para_index":3,"line_index":5,"created_at":1764940000}"#,
+        )
+        .unwrap();
+        assert_eq!(b.note, "");
     }
 }

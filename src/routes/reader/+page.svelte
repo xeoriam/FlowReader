@@ -10,21 +10,32 @@
     createMeasurer,
     DEFAULT_WPM,
     FocusStepper,
+    formatRecency,
     lineDurationSecs,
     nextReadable,
+    snapWordWindow,
     splitFocusUnits,
     unitDelayMs,
     wrapDocument,
     wpmAtSpeed,
     type CharStream,
   } from "$lib/reader";
+  import { cacheProgress, readCachedProgress } from "$lib/progressStore";
   import { AMBIENCE_DEFS, AmbienceMixer, type AmbienceId } from "$lib/ambience";
   import { VOICE_OPTIONS, VoiceTts, type LoadProgress, type TtsDiagnostics, type TtsLang } from "$lib/tts";
   import { applyNightTheme, getNightAuto, resolveNight, setNightAuto, setNightManual } from "$lib/night";
   import Icon from "$lib/Icon.svelte";
   import Slider from "$lib/Slider.svelte";
   import type { IconName } from "$lib/icons";
-  import type { FlowDocument, NodeState, ReaderLine, ReviewNode } from "$lib/types";
+  import type {
+    Bookmark,
+    Chapter,
+    FlowDocument,
+    HistoryEntry,
+    NodeState,
+    ReaderLine,
+    ReviewNode,
+  } from "$lib/types";
 
   // ---------- 字体选项（v2 §2.2：收进一个按钮格子，功能不减） ----------
   const FONTS = [
@@ -94,11 +105,21 @@
 
   // v2 §5：目录/回顾抽屉 + 节点改名/删除（本会话内有效）
   let drawerOpen = $state(false);
-  let drawerTab = $state<"chapters" | "nodes">("chapters");
+  let drawerTab = $state<"chapters" | "nodes" | "bookmarks">("chapters");
   let nodeNames = $state<Record<string, string>>({});
   let nodeDeleted = $state<string[]>([]);
   let renamingNode = $state<string | null>(null);
   let nodeFileInput: HTMLInputElement | null = $state(null);
+  // v4.3 §1：节点按章节筛选（从“本章小结”点进来时只看本章）。
+  let nodeChapterFilter = $state<string | null>(null);
+
+  // v4.3 §1：书签（抽屉第三个 tab）与阅读记录（随进度保存）。
+  let bookmarks = $state<Bookmark[]>([]);
+  let history = $state<HistoryEntry[]>([]);
+  let renamingBm = $state<string | null>(null);
+  let bmSwipe = $state<Record<string, number>>({});
+  let bmDragId = $state<string | null>(null);
+  let bmJustSwiped = false;
 
   // v3 §3：底部栏收起态（只留一行最小控制条）
   let dockOpen = $state(true);
@@ -145,6 +166,19 @@
   // v4.2 §4：夜间护眼模式（字体面板里开关；手动优先于自动）。
   let night = $state(false);
   let nightAuto = $state(false);
+
+  // v4.3 §2：读完自动进下一章（默认开，设置里可关）+ 3 秒倒计时。
+  const AUTO_NEXT_KEY = "flowreader-auto-next";
+  let autoNext = $state(true);
+  let nextOffer = $state<{ chapter: Chapter; secsLeft: number | null } | null>(null);
+  let nextTick: ReturnType<typeof setInterval> | null = null;
+
+  // v4.3 §4：悬浮球可拖动 + 不挡字（吸附边缘、近焦点时淡出、可隐藏）。
+  const ORB_HIDDEN_KEY = "flowreader-orb-hidden";
+  let orbHidden = $state(false);
+  let orbDragging = $state(false);
+  let orbSnapping = $state(false);
+  let orbSnapTimer: ReturnType<typeof setTimeout> | null = null;
 
   // 播放循环代际：暂停/切行时旧循环立即失效。
   let playToken = 0;
@@ -210,13 +244,58 @@
       : { pos: 0, total: 0 },
   );
 
-  // 回顾节点（未删除的），按章节分组。
+  // v4.3 §1/§2：是否在当前章节的最后一行（显示本章小结与下一章卡片）。
+  const lastLineOfChapter = $derived.by(() => {
+    if (!currentChapter) return -1;
+    let last = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].paraIndex <= currentChapter.end_para) last = i;
+      else break;
+    }
+    return last;
+  });
+  const isChapterEnd = $derived(
+    currentChapter !== null && lastLineOfChapter >= 0 && index >= lastLineOfChapter,
+  );
+  const nextChapter = $derived.by(() => {
+    if (!currentChapter) return null;
+    const i = chapters2.findIndex((c) => c.start_para === currentChapter!.start_para);
+    return i >= 0 ? (chapters2[i + 1] ?? null) : null;
+  });
+  const isBookEnd = $derived(
+    isChapterEnd && currentChapter !== null && nextChapter === null && chapters2.length > 0,
+  );
+
+  // v4.3 §4：焦点词滑到悬浮球附近时，球自动再淡一档（或滑开）。
+  const orbNearFocus = $derived.by(() => {
+    if (!minimal || !charStream || orbHidden) return false;
+    const focusX = 12 + stripXSnapped + (charIndex - minWin.start) * (minCharW || minFontSize);
+    const focusY = window.innerHeight * 0.5;
+    return (
+      Math.abs(focusX - (orbPos.x + 20)) < 110 &&
+      Math.abs(focusY - (orbPos.y + 20)) < 150
+    );
+  });
+  const orbShift = $derived(
+    orbNearFocus ? (orbPos.x + 20 < window.innerWidth / 2 ? -12 : 12) : 0,
+  );
+  const orbMenuStyle = $derived.by(() => {
+    const left = Math.min(Math.max(8, orbPos.x - 130), window.innerWidth - 178);
+    const below = orbPos.y < window.innerHeight / 2;
+    const top = below ? orbPos.y + 48 : Math.max(8, orbPos.y - 320);
+    return `left: ${left}px; top: ${top}px;`;
+  });
+
+  // 回顾节点（未删除的），按章节分组；从“本章小结”点进来时只看本章。
   const visibleNodes = $derived.by(() => {
     const nodes = ((doc as FlowDocument | null)?.nodes ?? []).filter(
       (n) => !nodeDeleted.includes(n.id),
     );
+    const filtered = nodeChapterFilter
+      ? nodes.filter((n) => n.chapter === nodeChapterFilter)
+      : nodes;
     const groups: { chapter: string; items: ReviewNode[] }[] = [];
-    for (const n of nodes) {
+    for (const n of filtered) {
       const g = groups.find((x) => x.chapter === n.chapter);
       if (g) g.items.push(n);
       else groups.push({ chapter: n.chapter, items: [n] });
@@ -261,13 +340,25 @@
   });
   const minWin = $derived.by(() => {
     if (!charStream) return { start: 0, chars: [] as string[] };
-    const start = Math.max(0, charIndex - 80);
-    const end = Math.min(charStream.text.length, charIndex + 160);
-    return { start, chars: [...charStream.text.slice(start, end)] };
+    // v4.3 §3：窗口两端对齐到单词边界，绝不从单词中间截断。
+    const raw = snapWordWindow(
+      charStream.text,
+      Math.max(0, charIndex - 80),
+      Math.min(charStream.text.length, charIndex + 160),
+    );
+    return { start: raw.start, chars: [...charStream.text.slice(raw.start, raw.end)] };
   });
   const stripX = $derived(
     Math.round(minLineW * 0.33) - (charIndex - minWin.start) * (minCharW || minFontSize),
   );
+  // v4.3 §3：行首单词若被切在中间，把整条带子右移，让词首完整露出来。
+  const stripXSnapped = $derived.by(() => {
+    if (!charStream || minCharW <= 0) return stripX;
+    const edgeIdx = charIndex - Math.round((minLineW * 0.33) / minCharW);
+    if (edgeIdx <= 0 || edgeIdx >= charStream.text.length) return stripX;
+    const snapped = snapWordWindow(charStream.text, edgeIdx, edgeIdx);
+    return stripX + (edgeIdx - snapped.start) * minCharW;
+  });
 
   function showToast(msg: string) {
     toastMsg = msg;
@@ -331,21 +422,38 @@
     }));
   }
 
+  /** 阅读记录（v4.3 §1）：最近读过的章节，最多 10 条，当前章节置顶。 */
+  function historyForNow(): HistoryEntry[] {
+    if (!currentChapter) return history;
+    const entry: HistoryEntry = {
+      chapter: currentChapter.title,
+      para_index: currentPara,
+      line_index: index,
+      updated_at: Math.floor(Date.now() / 1000),
+    };
+    const rest = history.filter((h) => h.chapter !== entry.chapter);
+    return [entry, ...rest].slice(0, 10);
+  }
+
   async function saveProgress() {
+    const payload = {
+      book_id: bookId,
+      line_index: index,
+      speed,
+      ambience: amb.getState(),
+      nodes: nodeStateList(),
+      bookmarks,
+      history: historyForNow(),
+      updated_at: Math.floor(Date.now() / 1000),
+    };
+    history = payload.history;
     try {
-      await invoke("save_progress", {
-        progress: {
-          book_id: bookId,
-          line_index: index,
-          speed,
-          ambience: amb.getState(),
-          nodes: nodeStateList(),
-          updated_at: Math.floor(Date.now() / 1000),
-        },
-      });
+      await invoke("save_progress", { progress: payload });
     } catch {
       /* 网页预览模式下后端不可用，忽略 */
     }
+    // v4.3 §1：预览模式下进度也缓存在本地，阅读记录与书签重开仍在。
+    cacheProgress(payload);
   }
 
   /** 非朗读模式：焦点按单元节拍滑动，播完本行停留时间后返回。
@@ -403,9 +511,75 @@
         setPlaying(false);
         return;
       }
+      // v4.3 §2：跨过章末段 = 读完一章，停下并给出下一章（3 秒后自动进）。
+      const chBefore = currentChapter;
       index = ni;
+      if (chBefore && lines[ni].paraIndex > chBefore.end_para) {
+        setPlaying(false);
+        offerNextChapter(chBefore);
+        return;
+      }
       void saveProgress();
     }
+  }
+
+  /** v4.3 §2：读完一章，文末出现下一章卡片 + 3 秒倒计时自动进（可取消）。 */
+  function offerNextChapter(finished: Chapter) {
+    const idx = chapters2.findIndex(
+      (c) => c.title === finished.title && c.start_para === finished.start_para,
+    );
+    const next = idx >= 0 ? chapters2[idx + 1] : undefined;
+    if (!next) {
+      // 最后一章：本书读完（文末静态卡片会显示）。
+      showToast("本书已读完");
+      return;
+    }
+    nextOffer = { chapter: next, secsLeft: autoNext ? 3 : null };
+    if (!autoNext) return;
+    if (nextTick) clearInterval(nextTick);
+    nextTick = setInterval(() => {
+      if (!nextOffer) {
+        if (nextTick) clearInterval(nextTick);
+        nextTick = null;
+        return;
+      }
+      const left = (nextOffer.secsLeft ?? 0) - 0.1;
+      if (left <= 0) {
+        if (nextTick) clearInterval(nextTick);
+        nextTick = null;
+        const ch = nextOffer.chapter;
+        nextOffer = null;
+        jumpToPara(ch.start_para);
+        setPlaying(true);
+      } else {
+        nextOffer = { ...nextOffer, secsLeft: Math.round(left * 10) / 10 };
+      }
+    }, 100);
+  }
+
+  function enterNextChapter() {
+    if (!nextOffer) return;
+    if (nextTick) {
+      clearInterval(nextTick);
+      nextTick = null;
+    }
+    const ch = nextOffer.chapter;
+    nextOffer = null;
+    jumpToPara(ch.start_para);
+    setPlaying(true);
+  }
+
+  function enterChapter(c: Chapter) {
+    jumpToPara(c.start_para);
+    setPlaying(true);
+  }
+
+  function cancelNextOffer() {
+    if (nextTick) {
+      clearInterval(nextTick);
+      nextTick = null;
+    }
+    nextOffer = null;
   }
 
   function restartLoop() {
@@ -574,7 +748,7 @@
     showToast("节点已恢复");
   }
 
-  /** 导出节点为 JSON 文件（换设备导入用）。 */
+  /** 导出节点与书签为 JSON 文件（换设备导入用；v4.3 §1：书签与节点同一份）。 */
   function exportNodes() {
     if (!doc) return;
     const payload = {
@@ -594,6 +768,13 @@
           kind: n.kind,
         };
       }),
+      bookmarks: bookmarks.map((b) => ({
+        id: b.id,
+        para_index: b.para_index,
+        line_index: b.line_index,
+        note: b.note,
+        created_at: b.created_at,
+      })),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: "application/json",
@@ -604,7 +785,11 @@
     a.download = `flowreader-nodes-${bookId}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast("节点已导出为 JSON");
+    showToast(
+      bookmarks.length > 0
+        ? `已导出 ${nodeCount} 个节点 + ${bookmarks.length} 个书签`
+        : "节点已导出为 JSON",
+    );
   }
 
   /** 导入节点 JSON：按 id 合并改名/删除态，不在本书中的跳过并告知。 */
@@ -643,9 +828,41 @@
       }
       nodeNames = names;
       nodeDeleted = deleted;
+      // v4.3 §1：同一份 JSON 里的书签一起导入（按 id 去重，段号超出本书的跳过）。
+      let bmApplied = 0;
+      let bmSkipped = 0;
+      const bmArr = Array.isArray(data?.bookmarks) ? data.bookmarks : null;
+      if (bmArr) {
+        const maxPara = doc?.paragraphs.length ?? 0;
+        const existing = new Set(bookmarks.map((b) => b.id));
+        const next = [...bookmarks];
+        for (const item of bmArr) {
+          if (
+            !item ||
+            typeof item.id !== "string" ||
+            typeof item.para_index !== "number" ||
+            item.para_index < 0 ||
+            item.para_index >= maxPara ||
+            existing.has(item.id)
+          ) {
+            bmSkipped++;
+            continue;
+          }
+          next.push({
+            id: item.id,
+            para_index: item.para_index,
+            line_index: typeof item.line_index === "number" ? item.line_index : 0,
+            note: typeof item.note === "string" ? item.note : "",
+            created_at: typeof item.created_at === "number" ? item.created_at : Date.now() / 1000,
+          });
+          existing.add(item.id);
+          bmApplied++;
+        }
+        bookmarks = next;
+      }
       void saveProgress();
       showToast(
-        `已导入 ${applied} 个节点${skipped ? `，${skipped} 个不在本书中已跳过` : ""}`,
+        `已导入 ${applied} 个节点${bmApplied ? ` + ${bmApplied} 个书签` : ""}${skipped + bmSkipped ? `，${skipped + bmSkipped} 个不在本书中已跳过` : ""}`,
       );
     } catch {
       showToast("导入失败：文件解析出错");
@@ -719,6 +936,96 @@
         ? "已开启按时间自动切换（22:00–07:00）"
         : "已关闭自动切换",
     );
+  }
+
+  // ---------- v4.3 §1：抽屉打开（带 tab 与章节筛选）；书签 ----------
+  function openDrawer(tab: "chapters" | "nodes" | "bookmarks", chapter?: string | null) {
+    drawerTab = tab;
+    nodeChapterFilter = chapter ?? null;
+    drawerOpen = true;
+  }
+
+  function addBookmark() {
+    const line = lines[index];
+    if (!line) return;
+    if (bookmarks.some((b) => b.line_index === index)) {
+      showToast("这里已有书签");
+      return;
+    }
+    bookmarks = [
+      {
+        id: `bm-${Date.now()}`,
+        para_index: line.paraIndex,
+        line_index: index,
+        note: "",
+        created_at: Math.floor(Date.now() / 1000),
+      },
+      ...bookmarks,
+    ];
+    void saveProgress();
+    showToast(`书签已加（第 ${line.paraIndex + 1} 段）`);
+  }
+
+  function renameBookmark(id: string, note: string) {
+    bookmarks = bookmarks.map((b) => (b.id === id ? { ...b, note } : b));
+    void saveProgress();
+  }
+
+  function deleteBookmark(id: string) {
+    bookmarks = bookmarks.filter((b) => b.id !== id);
+    void saveProgress();
+    showToast("书签已删除");
+  }
+
+  function jumpToBookmark(b: Bookmark) {
+    if (bmJustSwiped) return;
+    drawerOpen = false;
+    jumpToPara(b.para_index);
+    showToast(`回到第 ${b.para_index + 1} 段`);
+  }
+
+  /** 书签左滑：露出删除按钮（滑到 -72px 停住，点“删除”才删）。 */
+  function onBmPointerDown(b: Bookmark) {
+    return (e: PointerEvent) => {
+      bmDragId = b.id;
+      dragHandler(
+        (dx) => {
+          bmSwipe = { ...bmSwipe, [b.id]: Math.min(0, Math.max(-72, dx)) };
+        },
+        (moved) => {
+          bmDragId = null;
+          if (!moved) return;
+          const x = bmSwipe[b.id] ?? 0;
+          bmSwipe = { ...bmSwipe, [b.id]: x <= -60 ? -72 : 0 };
+          if (x <= -60) {
+            bmJustSwiped = true;
+            setTimeout(() => (bmJustSwiped = false), 300);
+          }
+        },
+      )(e);
+    };
+  }
+
+  // ---------- v4.3 §2/§4：自动进章与悬浮球隐藏开关（设置里） ----------
+  function toggleAutoNext() {
+    autoNext = !autoNext;
+    try {
+      localStorage.setItem(AUTO_NEXT_KEY, autoNext ? "1" : "0");
+    } catch {
+      /* 忽略 */
+    }
+    showToast(autoNext ? "读完自动进下一章已开" : "读完自动进下一章已关");
+  }
+
+  function setOrbHidden(v: boolean) {
+    orbHidden = v;
+    try {
+      localStorage.setItem(ORB_HIDDEN_KEY, v ? "1" : "0");
+    } catch {
+      /* 忽略 */
+    }
+    if (v) orbMenuOpen = false;
+    showToast(v ? "悬浮球已隐藏，边缘轻扫或控制条按钮可唤回" : "悬浮球已显示");
   }
 
   // ---------- 简约模式（v2 §4 + v3 §4：严格单行传送带，横竖屏都适配）
@@ -972,21 +1279,52 @@
     };
   }
 
-  // 悬浮球拖动。
-  let orbStart = { x: 0, y: 0, left: 0, top: 0 };
+  // v4.3 §4：悬浮球可拖动——按住拖动沿边缘走，松手吸附最近边缘（左/右），
+  // 150ms 缓动；点按（未拖动）才展开菜单。拖动时用窗口级监听，不依赖
+  // 指针捕获，避免手指滑出按钮后丢事件。
   function onOrbPointerDown(e: PointerEvent) {
-    orbStart = { x: e.clientX, y: e.clientY, left: orbPos.x, top: orbPos.y };
-    dragHandler(
-      (dx, dy) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startLeft = orbPos.x;
+    const startTop = orbPos.y;
+    let moved = false;
+    orbDragging = true;
+    orbSnapping = false;
+    orbMenuOpen = false;
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
+      if (moved) {
         orbPos = {
-          x: Math.min(Math.max(0, orbStart.left + dx), window.innerWidth - 48),
-          y: Math.min(Math.max(0, orbStart.top + dy), window.innerHeight - 48),
+          x: Math.min(Math.max(0, startLeft + dx), window.innerWidth - 48),
+          y: Math.min(Math.max(0, startTop + dy), window.innerHeight - 48),
         };
-      },
-      (moved) => {
-        if (!moved) orbMenuOpen = !orbMenuOpen;
-      },
-    )(e);
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      orbDragging = false;
+      if (!moved) {
+        orbMenuOpen = true;
+      } else {
+        // 松手吸附最近边缘（左/右），150ms 缓动。
+        orbSnapping = true;
+        orbPos = {
+          x: orbPos.x + 20 < window.innerWidth / 2 ? 8 : Math.max(8, window.innerWidth - 56),
+          y: orbPos.y,
+        };
+        if (orbSnapTimer) clearTimeout(orbSnapTimer);
+        orbSnapTimer = setTimeout(() => (orbSnapping = false), 200);
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   // 简约传送带：点按暂停/继续，横滑快进。
@@ -1081,6 +1419,13 @@
     try {
       const savedFont = localStorage.getItem(FONT_PREF_KEY);
       if (savedFont && FONT_CSS[savedFont]) fontKey = savedFont;
+      // v4.3 §2/§4：自动进章与悬浮球隐藏偏好（默认自动进章开、悬浮球显示）。
+      try {
+        if (localStorage.getItem(AUTO_NEXT_KEY) === "0") autoNext = false;
+        if (localStorage.getItem(ORB_HIDDEN_KEY) === "1") orbHidden = true;
+      } catch {
+        /* 忽略 */
+      }
       const savedZh = localStorage.getItem(VOICE_ZH_KEY);
       if (savedZh && (VOICE_OPTIONS.some((v) => v.id === savedZh) || savedZh === "system")) {
         ttsVoiceZh = savedZh;
@@ -1095,17 +1440,21 @@
       /* 忽略 */
     }
     try {
-      const [loadedDoc, saved] = await Promise.all([
+      const [loadedDoc, savedRaw] = await Promise.all([
         invoke<FlowDocument>("load_document", { source: bookId }),
         invoke<{
           line_index: number;
           speed: number;
           ambience?: { sounds: { id: string; vol: number }[]; muted: boolean };
           nodes?: { id: string; custom_name?: string | null; deleted: boolean }[] | null;
+          bookmarks?: Bookmark[] | null;
+          history?: HistoryEntry[] | null;
         } | null>("load_progress", {
           bookId,
         }).catch(() => null),
       ]);
+      // v4.3 §1：后端无进度时用本地缓存兜底（网页预览模式）。
+      const saved = savedRaw ?? readCachedProgress(bookId);
       doc = loadedDoc;
       bookTitle = loadedDoc.title;
       currentDoc.set(loadedDoc);
@@ -1131,12 +1480,21 @@
           nodeNames = names;
           nodeDeleted = deleted;
         }
+        // v4.3 §1：恢复书签与阅读记录。
+        if (saved.bookmarks) bookmarks = saved.bookmarks;
+        if (saved.history) history = saved.history;
       }
       rewrap();
       if (saved) {
         // 进度按段落对齐到重切后的行
         const keep = lines[Math.min(index, lines.length - 1)];
         if (keep) index = Math.max(0, lines.findIndex((l) => l.paraIndex === keep.paraIndex));
+      }
+      // v4.3 §1：从首页阅读记录点进来（?para=N）时回到当时位置。
+      const paraParam = $page.url.searchParams.get("para");
+      if (paraParam) {
+        const p = parseInt(paraParam, 10);
+        if (!Number.isNaN(p)) jumpToPara(p);
       }
       loading = false;
     } catch (e) {
@@ -1156,6 +1514,8 @@
     stopMinStepper();
     minTtsToken++;
     if (sleepTickTimer) clearInterval(sleepTickTimer);
+    if (nextTick) clearInterval(nextTick);
+    if (orbSnapTimer) clearTimeout(orbSnapTimer);
     amb.stopAll();
     window.removeEventListener("resize", onResize);
     void saveProgress();
@@ -1194,38 +1554,63 @@
       >
         <div
           class="min-strip"
-          style="transform: translateX({stripX}px); transition: transform {stripStepMs}ms linear;"
+          style="transform: translateX({stripXSnapped}px); transition: transform {stripStepMs}ms linear;"
         >
           {#each minWin.chars as ch, k}
             {@const rel = minWin.start + k}
-            <span
-              class:tk-focus={rel === charIndex}
-              class:tk-before={rel < charIndex}
-            >{ch}</span>
+            {#if ch === " "}
+              <span class="tk-space">&nbsp;</span>
+            {:else}
+              <span
+                class:tk-focus={rel === charIndex}
+                class:tk-before={rel < charIndex}
+              >{ch}</span>
+            {/if}
           {/each}
         </div>
       </div>
       <p class="min-hint muted">{minPlaying ? "流动中 · 点按暂停 · 横滑快进" : "已暂停 · 点按继续"}</p>
     </div>
-    {#if orbPlaced}
+    {#if orbPlaced && !orbHidden}
       <button
         class="orb"
-        style="left: {orbPos.x}px; top: {orbPos.y}px;"
+        class:dragging={orbDragging}
+        class:snapping={orbSnapping}
+        class:faded={orbNearFocus && !orbMenuOpen}
+        style="left: {orbPos.x}px; top: {orbPos.y}px; transform: translateX({orbShift}px);"
         onpointerdown={onOrbPointerDown}
-        aria-label="简约模式菜单"
+        aria-label="简约模式菜单（按住可拖动）"
       >
         <Icon name="orb" size={20} />
       </button>
       {#if orbMenuOpen}
         <div
           class="orb-menu"
-          style="left: {Math.min(orbPos.x, window.innerWidth - 180)}px; top: {Math.max(8, orbPos.y - 150)}px;"
+          style={orbMenuStyle}
         >
           <button class="capsule" onclick={() => setMinPlaying(!minPlaying)}>
             {minPlaying ? "暂停" : "继续"}
           </button>
           <button class="capsule" class:on={ttsOn} onclick={toggleTtsMinimal}>
             <Icon name="tts" size={15} /> 朗读 {ttsOn ? "· 开" : "· 关"}
+          </button>
+          <button class="capsule" class:on={night} onclick={toggleNight}>
+            <Icon name="night" size={15} /> 夜间 {night ? "· 开" : "· 关"}
+          </button>
+          {#if sleepTimer}
+            <button class="capsule" onclick={() => { cancelSleepTimer(); orbMenuOpen = false; }}>
+              <Icon name="timer" size={15} /> 取消定时
+            </button>
+          {:else}
+            <button class="capsule" onclick={() => { startSleepTimer(15); orbMenuOpen = false; }}>
+              <Icon name="timer" size={15} /> 定时 15 分钟
+            </button>
+            <button class="capsule" onclick={() => { startSleepTimer(30); orbMenuOpen = false; }}>
+              <Icon name="timer" size={15} /> 定时 30 分钟
+            </button>
+          {/if}
+          <button class="capsule" onclick={() => { setOrbHidden(true); orbMenuOpen = false; }}>
+            <Icon name="x" size={15} /> 隐藏悬浮球
           </button>
           <p class="orb-seg">第 {minParaPos.pos} / {minParaPos.total} 段</p>
           {#if sleepTimer}
@@ -1244,12 +1629,21 @@
         </div>
       {/if}
     {/if}
+    {#if orbHidden}
+      <!-- v4.3 §4：悬浮球隐藏后，右边缘留一个小标签，点一下唤回。 -->
+      <button class="orb-tab" onclick={() => setOrbHidden(false)} aria-label="显示悬浮球">
+        <Icon name="chevron-left" size={16} />
+      </button>
+    {/if}
   {:else}
     <header class="topbar">
       <button class="back" onclick={() => goto("/")}><Icon name="chevron-left" size={16} /> 书架</button>
       <div class="title">{bookTitle || "FlowReader"}</div>
       <div class="top-actions">
-        <button class="capsule sm" onclick={() => (drawerOpen = true)}><Icon name="book" size={15} /> 目录</button>
+        <button class="capsule sm" onclick={() => openDrawer("chapters")}><Icon name="book" size={15} /> 目录</button>
+        <button class="capsule sm" onclick={() => openDrawer("nodes")}><Icon name="bookmark" size={15} /> 节点</button>
+        <button class="capsule sm" class:on={sleepTimer !== null} onclick={() => (timerPopOpen = !timerPopOpen)}><Icon name="timer" size={15} /> 定时{sleepTimer ? ` · ${sleepLeftText}` : ""}</button>
+        <button class="capsule sm" class:on={night} onclick={toggleNight}><Icon name="night" size={15} /> 夜间</button>
         <button class="capsule sm" onclick={enterMinimal}><Icon name="minimal" size={15} /> 简约</button>
       </div>
     </header>
@@ -1312,6 +1706,39 @@
           <span>{progressPct}%</span>
         </div>
       </div>
+
+      <!-- v4.3 §2：读完一章——下一章卡片（3 秒后自动进，可取消） -->
+      {#if nextOffer}
+        <div class="bento next-card">
+          <p class="sec-title">下一章 · {nextOffer.chapter.title}</p>
+          {#if nextOffer.secsLeft !== null}
+            <div class="count-bar"><span style="width: {(nextOffer.secsLeft / 3) * 100}%"></span></div>
+            <p class="muted">{nextOffer.secsLeft.toFixed(1)} 秒后自动进入</p>
+          {:else}
+            <p class="muted">自动进章已关，点一下进入。</p>
+          {/if}
+          <div class="row">
+            <button class="primary" onclick={enterNextChapter}>进入下一章</button>
+            <button class="capsule" onclick={cancelNextOffer}>留在本章</button>
+          </div>
+        </div>
+      {:else if isChapterEnd && currentChapter}
+        <div class="bento chapter-end">
+          <p class="sec-title">本章小结 · {currentChapter.title}</p>
+          <p class="muted">本章 {chapterParaPos.total} 段已读完</p>
+          <div class="row">
+            <button class="capsule" onclick={() => openDrawer("nodes", currentChapter!.title)}>
+              <Icon name="bookmark" size={15} /> 查看本章节点
+            </button>
+            {#if isBookEnd}
+              <button class="primary" onclick={() => jumpToPara(chapters2[0].start_para)}>回第一章</button>
+              <button class="capsule" onclick={() => goto("/")}>回书架</button>
+            {:else if nextChapter}
+              <button class="primary" onclick={() => enterChapter(nextChapter!)}>下一章：{nextChapter.title}</button>
+            {/if}
+          </div>
+        </div>
+      {/if}
 
       <div class="progress muted">
         <button class="step" onclick={() => step(-1)} aria-label="上一行"><Icon name="chevron-left" size={18} /></button>
@@ -1396,6 +1823,10 @@
             >
               <Icon name="tts" size={16} /> 朗读 {ttsOn ? "· 开" : "· 关"}
             </button>
+            <!-- v4.3 §1：书签——当前段存一条，可写一句备注。 -->
+            <button class="capsule" onclick={addBookmark}>
+              <Icon name="bookmark" size={16} /> 书签
+            </button>
             <div class="timer-cell">
               <button
                 class="capsule"
@@ -1404,20 +1835,6 @@
               >
                 <Icon name="timer" size={16} /> 定时{sleepTimer ? ` · ${sleepLeftText}` : ""}
               </button>
-              {#if timerPopOpen}
-                <div class="timer-pop">
-                  <p class="sec-title">睡眠定时</p>
-                  {#each [15, 30, 45, 60] as m}
-                    <button class="timer-opt" onclick={() => startSleepTimer(m)}>
-                      {m} 分钟后停止
-                    </button>
-                  {/each}
-                  <button class="timer-opt" onclick={startChapterTimer}>读完本章停</button>
-                  {#if sleepTimer}
-                    <button class="timer-opt danger" onclick={cancelSleepTimer}>取消定时</button>
-                  {/if}
-                </div>
-              {/if}
             </div>
             <div class="font-cell">
               <button class="capsule" onclick={() => (fontPanelOpen = !fontPanelOpen)}>
@@ -1547,7 +1964,20 @@
                         自动切换（22:00–07:00）
                       </button>
                     </div>
-                    <p class="about-note">暖色纸感背景，晚上背书不刺眼；手动开关优先于自动。</p>
+                    <p class="about-note">暖色纸感背景，晚上背书不刺眼；22:00–07:00 可自动切换，手动开关优先于自动。</p>
+                  </div>
+                  <!-- v4.3 §2/§4：阅读设置——自动进章、悬浮球隐藏。 -->
+                  <div class="voice-sec">
+                    <p class="sec-title">阅读设置</p>
+                    <div class="lang-row">
+                      <button class="capsule sm" class:on={autoNext} onclick={toggleAutoNext}>
+                        读完自动进下一章 · {autoNext ? "开" : "关"}
+                      </button>
+                      <button class="capsule sm" class:on={orbHidden} onclick={() => setOrbHidden(!orbHidden)}>
+                        隐藏悬浮球 · {orbHidden ? "已隐藏" : "显示中"}
+                      </button>
+                    </div>
+                    <p class="about-note">自动进章：读完一章 3 秒后进入下一章，可随时取消。悬浮球隐藏后可用右边缘的小标签唤回。</p>
                   </div>
                 </div>
               {/if}
@@ -1573,6 +2003,23 @@
           >
             <Icon name="tts" size={15} />
           </button>
+          <!-- v4.3 §5：收起态也留定时与夜间入口，常驻可见。 -->
+          <button
+            class="capsule sm"
+            class:on={sleepTimer !== null}
+            onclick={() => (timerPopOpen = !timerPopOpen)}
+            aria-label="睡眠定时"
+          >
+            <Icon name="timer" size={15} />
+          </button>
+          <button
+            class="capsule sm"
+            class:on={night}
+            onclick={toggleNight}
+            aria-label="夜间模式"
+          >
+            <Icon name="night" size={15} />
+          </button>
           <button
             class="dock-expand"
             onclick={() => (dockOpen = true)}
@@ -1595,6 +2042,9 @@
             </button>
             <button class:active={drawerTab === "nodes"} onclick={() => (drawerTab = "nodes")}>
               回顾节点（{nodeCount}）
+            </button>
+            <button class:active={drawerTab === "bookmarks"} onclick={() => (drawerTab = "bookmarks")}>
+              书签（{bookmarks.length}）
             </button>
           </div>
           <button class="capsule sm" onclick={() => (drawerOpen = false)}><Icon name="x" size={14} /> 关闭</button>
@@ -1621,7 +2071,7 @@
               <li class="muted">未检测到章节结构。</li>
             {/if}
           </ul>
-        {:else}
+        {:else if drawerTab === "nodes"}
           <div class="node-tools">
             <button class="capsule sm" onclick={exportNodes}>
               <Icon name="download" size={14} /> 导出节点
@@ -1641,7 +2091,13 @@
               }}
             />
           </div>
-          <p class="about-note">改名、删除随进度保存；导出 JSON 可到另一台设备导入。云同步后续版本再做。</p>
+          <p class="about-note">改名、删除随进度保存；导出 JSON（含书签）可到另一台设备导入。云同步后续版本再做。</p>
+          {#if nodeChapterFilter}
+            <p class="filter-chip">
+              只看“{nodeChapterFilter}”
+              <button onclick={() => (nodeChapterFilter = null)}>× 全部</button>
+            </p>
+          {/if}
           <div class="node-list">
             {#each visibleNodes as g}
               <p class="node-group">{g.chapter}</p>
@@ -1714,8 +2170,86 @@
               {/each}
             {/if}
           </div>
+        {:else}
+          <!-- v4.3 §1：书签列表——点一条跳转，左滑露出删除，备注可改。 -->
+          <p class="about-note">在阅读页点“书签”按钮，把当前段存下来；书签随进度保存，导出 JSON 时与节点同一份。</p>
+          <div class="node-list">
+            {#each bookmarks as b}
+              <div class="bm-wrap">
+                <button class="bm-del" onclick={() => deleteBookmark(b.id)}>删除</button>
+                <div
+                  class="bm-item"
+                  class:snap={bmDragId !== b.id}
+                  style="transform: translateX({bmSwipe[b.id] ?? 0}px);"
+                  onpointerdown={onBmPointerDown(b)}
+                  role="group"
+                  aria-label="书签，左滑删除"
+                >
+                  <button class="node-main" onclick={() => jumpToBookmark(b)}>
+                    <span class="node-kind"><Icon name="bookmark" size={13} /></span>
+                    <span class="node-text">
+                      <span class="node-title">{b.note || `第 ${b.para_index + 1} 段书签`}</span>
+                      <span class="muted node-summary">{formatRecency(b.created_at)} · 第 {b.para_index + 1} 段</span>
+                    </span>
+                  </button>
+                  <span class="node-ops">
+                    {#if renamingBm === b.id}
+                      <input
+                        class="rename-input"
+                        value={b.note}
+                        placeholder="写一句备注"
+                        onchange={(e) => {
+                          renameBookmark(b.id, e.currentTarget.value.trim());
+                          renamingBm = null;
+                        }}
+                        onkeydown={(e) => {
+                          if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                          if (e.key === "Escape") renamingBm = null;
+                        }}
+                        aria-label="写一句备注"
+                      />
+                    {:else}
+                      <button
+                        class="mini-op"
+                        onclick={() => (renamingBm = b.id)}
+                        aria-label="写备注"
+                      >
+                        <Icon name="edit" size={14} />
+                      </button>
+                      <button
+                        class="mini-op"
+                        onclick={() => deleteBookmark(b.id)}
+                        aria-label="删除书签"
+                      >
+                        <Icon name="x" size={14} />
+                      </button>
+                    {/if}
+                  </span>
+                </div>
+              </div>
+            {/each}
+            {#if bookmarks.length === 0}
+              <p class="muted">还没有书签。在阅读页点“书签”按钮，把当前段存下来。</p>
+            {/if}
+          </div>
         {/if}
       </aside>
+    {/if}
+
+    <!-- v4.3 §5：睡眠定时面板（固定悬浮层，顶栏/收起态的定时按钮都能点开）。 -->
+    {#if timerPopOpen}
+      <div class="timer-pop timer-pop-fixed">
+        <p class="sec-title">睡眠定时</p>
+        {#each [15, 30, 45, 60] as m}
+          <button class="timer-opt" onclick={() => startSleepTimer(m)}>
+            {m} 分钟后停止 {#if m === 15 || m === 30}<span class="timer-tag">常用</span>{/if}
+          </button>
+        {/each}
+        <button class="timer-opt" onclick={startChapterTimer}>读完本章停</button>
+        {#if sleepTimer}
+          <button class="timer-opt danger" onclick={cancelSleepTimer}>取消定时</button>
+        {/if}
+      </div>
     {/if}
   {/if}
 </main>
@@ -1882,7 +2416,10 @@
     padding: 28px 24px;
     font-family: var(--read-font);
     font-size: var(--read-size);
-    line-height: 1.9;
+    /* v4.3 §3：英文 letter-spacing 归 0、word-spacing ≥ 0.25em，中文约 0.02em，行高 1.8。 */
+    line-height: 1.8;
+    letter-spacing: 0.02em;
+    word-spacing: 0.25em;
     width: 100%;
     max-width: 720px;
     align-self: center;
@@ -1893,7 +2430,7 @@
     .viewport {
       max-width: 640px;
       padding: 24px 40px;
-      line-height: 2.1;
+      line-height: 1.8;
       min-height: 40vh;
     }
     .reader-page {
@@ -2196,7 +2733,7 @@
     width: 264px;
     max-height: min(70vh, 560px);
     overflow-y: auto;
-    background: #fff;
+    background: var(--surface-1);
     border-radius: var(--radius-md);
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
     padding: 14px;
@@ -2251,7 +2788,7 @@
     right: 0;
     bottom: 0;
     width: min(340px, 88vw);
-    background: #fff;
+    background: var(--surface-1);
     z-index: 95;
     box-shadow: -8px 0 30px rgba(0, 0, 0, 0.12);
     display: flex;
@@ -2285,7 +2822,7 @@
   }
 
   .tabs button.active {
-    background: #fff;
+    background: var(--surface-1);
     color: var(--text);
     font-weight: 600;
   }
@@ -2414,7 +2951,8 @@
     border-radius: 8px;
     padding: 4px 8px;
     width: 110px;
-    background: #fff;
+    background: var(--surface-1);
+    color: var(--text);
   }
 
   /* 简约模式：严格单行传送带 */
@@ -2442,10 +2980,22 @@
     font-family: var(--read-font);
     font-size: var(--read-size);
     line-height: 1.8;
+    /* v4.3 §3：中文字距 0.02em、英文词距 0.25em，行首行尾留呼吸边距 + 渐隐。 */
+    letter-spacing: 0.02em;
+    word-spacing: 0.25em;
+    padding: 0 20px;
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
     text-align: left;
     touch-action: none;
     user-select: none;
     cursor: pointer;
+  }
+
+  /* v4.3 §3：空格用定宽占位，英文单词之间不再粘在一起。 */
+  .tk-space {
+    display: inline-block;
+    width: 0.28em;
   }
 
   .min-strip {
@@ -2481,7 +3031,9 @@
     width: 40px;
     height: 40px;
     border-radius: 50%;
-    background: rgba(255, 255, 255, 0.88);
+    /* v4.3 §4：默认半透明（约 60%），夜间用 surface-2 而非纯白。 */
+    background: var(--surface-2);
+    opacity: 0.6;
     border: 1px solid var(--surface-3);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
     color: var(--accent);
@@ -2491,13 +3043,56 @@
     justify-content: center;
     touch-action: none;
     cursor: grab;
+    transition: opacity 0.2s ease;
+  }
+
+  /* v4.3 §4：拖动时不透明、跟手无延迟；松手吸附时 150ms 缓动。 */
+  .orb.dragging {
+    opacity: 1;
+    transition: none;
+    cursor: grabbing;
+  }
+
+  .orb.snapping {
+    transition:
+      left 150ms ease,
+      top 150ms ease,
+      opacity 0.2s ease;
+  }
+
+  /* v4.3 §4：焦点词滑到球附近时，球自动再淡一档（约 35%）。 */
+  .orb.faded {
+    opacity: 0.35;
+  }
+
+  /* v4.3 §4：悬浮球隐藏后，右边缘留一个小标签，点一下唤回。 */
+  .orb-tab {
+    position: fixed;
+    z-index: 80;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 18px;
+    height: 64px;
+    border-radius: 10px 0 0 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--surface-3);
+    border-right: none;
+    color: var(--text-2);
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.7;
   }
 
   .orb-menu {
     position: fixed;
     z-index: 85;
     width: 170px;
-    background: #fff;
+    max-height: min(72vh, 420px);
+    overflow-y: auto;
+    background: var(--surface-1);
     border-radius: var(--radius-md);
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.14);
     padding: 10px;
@@ -2533,13 +3128,32 @@
     left: 0;
     z-index: 95;
     width: 200px;
-    background: #fff;
+    background: var(--surface-1);
     border-radius: var(--radius-md);
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
     padding: 12px;
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+
+  /* v4.3 §5：固定悬浮层——顶栏/收起态的定时按钮点开时也看得见。 */
+  .timer-pop-fixed {
+    position: fixed;
+    top: 64px;
+    right: 12px;
+    left: auto;
+    bottom: auto;
+    width: 220px;
+  }
+
+  .timer-tag {
+    font-size: 11px;
+    color: var(--accent-text);
+    background: var(--accent-soft);
+    border-radius: 999px;
+    padding: 1px 6px;
+    margin-left: 4px;
   }
 
   .timer-opt {
@@ -2555,6 +3169,94 @@
   .timer-opt.danger {
     background: none;
     color: #c2410c;
+  }
+
+  /* v4.3 §1/§2：本章小结卡片、下一章卡片、倒计时条、节点筛选 chip、书签左滑。 */
+  .next-card,
+  .chapter-end {
+    max-width: 720px;
+    width: 100%;
+    align-self: center;
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .next-card .row,
+  .chapter-end .row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .count-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+
+  .count-bar span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.1s linear;
+  }
+
+  .filter-chip {
+    font-size: 13px;
+    color: var(--accent-text);
+    background: var(--accent-soft);
+    border-radius: 999px;
+    padding: 6px 10px;
+    margin: 0 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+  }
+
+  .filter-chip button {
+    background: none;
+    color: var(--accent-text);
+    font-size: 13px;
+    padding: 0;
+  }
+
+  .bm-wrap {
+    position: relative;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .bm-del {
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: 72px;
+    background: #c2410c;
+    color: #fff;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    font-size: 14px;
+  }
+
+  .bm-item {
+    position: relative;
+    z-index: 1;
+    background: var(--surface-1);
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px 2px 10px;
+    touch-action: pan-y;
+  }
+
+  .bm-item.snap {
+    transition: transform 0.15s ease;
   }
 
   /* v4.2 §2：节点导出/导入工具条与已删除区 */

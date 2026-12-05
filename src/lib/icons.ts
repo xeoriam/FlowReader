@@ -46,7 +46,8 @@ export type IconName =
   | "timer"
   | "sun"
   | "upload"
-  | "restore";
+  | "restore"
+  | "history";
 
 export const ICON_PATHS: Record<IconName, string> = {
   // 播放：空心三角
@@ -128,4 +129,7 @@ export const ICON_PATHS: Record<IconName, string> = {
   upload: '<path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4.5 19.5h15"/>',
   // 恢复：逆时针回旋箭头
   restore: '<path d="M4.5 9.5A8 8 0 1 1 4 13.5"/><path d="M4.5 4.5v5h5"/>',
+  // 阅读记录：表盘 + 逆时针箭头 + 指针
+  history:
+    '<path d="M3.8 12a8.2 8.2 0 1 1 2.4 5.8"/><path d="M3.8 12H2.2"/><path d="M12 7.5V12l3 2"/>',
 };

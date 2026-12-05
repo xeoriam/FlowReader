@@ -40,6 +40,24 @@ export interface AmbienceState {
   muted: boolean;
 }
 
+/** 书签（v4.3 §1：点当前段存一条，可写备注；与 Rust Bookmark 一一对应）。 */
+export interface Bookmark {
+  id: string;
+  para_index: number;
+  line_index: number;
+  /** 一句备注（空 = 无备注）。 */
+  note: string;
+  created_at: number;
+}
+
+/** 阅读记录条目（v4.3 §1：最近读过的章节；与 Rust HistoryEntry 一一对应）。 */
+export interface HistoryEntry {
+  chapter: string;
+  para_index: number;
+  line_index: number;
+  updated_at: number;
+}
+
 export interface Paragraph {
   text: string;
   style: ParaStyle;
@@ -68,6 +86,10 @@ export interface Progress {
   ambience?: AmbienceState | null;
   /** 回顾节点用户态（v4.2 §2：改名/软删除随进度保存；旧进度缺失时为空）。 */
   nodes?: NodeState[] | null;
+  /** 书签（v4.3 §1：随进度保存；旧进度缺失时为空）。 */
+  bookmarks?: Bookmark[] | null;
+  /** 阅读记录（v4.3 §1：最近读过的章节，最多 10 条；旧进度缺失时为空）。 */
+  history?: HistoryEntry[] | null;
 }
 
 /** 渲染用的一行。 */

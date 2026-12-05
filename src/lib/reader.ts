@@ -248,6 +248,44 @@ export class FocusStepper {
 
 // ---------- 简约模式：整章文字连续流动（不按段落分页） ----------
 
+/** 是否词内字符（英文/数字）：只有这类字符连在一起才算“一个词”；
+ * 中文按字即边界（字与字之间随时可切），标点也不粘词。 */
+const isWordChar = (ch: string | undefined) =>
+  ch !== undefined && /[A-Za-z0-9]/.test(ch);
+
+/**
+ * 把字符窗口 [start, end) 的两端对齐到单词边界（v4.3 §3）：
+ * start 向前退到词首，end 向后扩到词尾，绝不从单词中间截断；
+ * 中文按字（无空格即按字切），英文按词。
+ */
+export function snapWordWindow(
+  text: string,
+  start: number,
+  end: number,
+): { start: number; end: number } {
+  const chars = [...text];
+  let s = Math.max(0, Math.min(start, chars.length));
+  let e = Math.max(s, Math.min(end, chars.length));
+  // start 处若在词中（前后都是词内字符），一直向前退到词首。
+  while (s > 0 && isWordChar(chars[s - 1]) && isWordChar(chars[s])) s--;
+  // end 处若在词中（前后都是词内字符），一直向后扩到词尾。
+  while (e < chars.length && isWordChar(chars[e - 1]) && isWordChar(chars[e])) e++;
+  return { start: s, end: e };
+}
+
+/** 相对时间文案（今天 HH:mm / 昨天 HH:mm / M月d日 HH:mm），阅读记录与书签共用。 */
+export function formatRecency(tsSecs: number): string {
+  const d = new Date(tsSecs * 1000);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (d.toDateString() === now.toDateString()) return `今天 ${hh}:${mm}`;
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `昨天 ${hh}:${mm}`;
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+}
+
 /** 连续字符流：整章文字拼成一条带子，每个字符记所属段落下标。 */
 export interface CharStream {
   text: string;
