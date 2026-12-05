@@ -30,7 +30,7 @@ export function createMeasurer(fontPx: number, fontFamily: string) {
   return (text: string) => ctx.measureText(text).width;
 }
 
-const HEADING_STYLES = new Set(["title", "heading1", "heading2"]);
+const HEADING_STYLES = new Set(["title", "heading1", "heading2", "heading3"]);
 
 /**
  * 整篇切行：标题类整段成一行；正文按实测宽度贪心切行（逐字累加，中文全角字天然按字切）。
@@ -77,4 +77,42 @@ export function nextReadable(lines: ReaderLine[], from: number): number {
     if (lines[i].text.trim() !== "") return i;
   }
   return -1;
+}
+
+// ---------- 简约模式：整章文字连续流动（不按段落分页） ----------
+
+/** 连续字符流：整章文字拼成一条带子，每个字符记所属段落下标。 */
+export interface CharStream {
+  text: string;
+  /** 与 text 等长的段落下标表。 */
+  paraOf: number[];
+}
+
+/** 取 doc 第 fromPara..toPara 段（含两端）的连续字符流；空段跳过。 */
+export function buildCharStream(
+  doc: FlowDocument,
+  fromPara: number,
+  toPara: number,
+): CharStream {
+  const chars: string[] = [];
+  const paraOf: number[] = [];
+  const end = Math.min(toPara, doc.paragraphs.length - 1);
+  for (let i = Math.max(0, fromPara); i <= end; i++) {
+    const t = doc.paragraphs[i].text;
+    if (t.trim() === "") continue;
+    for (const ch of t) {
+      chars.push(ch);
+      paraOf.push(i);
+    }
+  }
+  return { text: chars.join(""), paraOf };
+}
+
+/** 简约模式单字停留毫秒：按倍速折算的字速 + 句末停顿（沿用节拍器规则）。 */
+export function charDelayMs(ch: string, wpm: number, speed: number): number {
+  const base = 60000 / (Math.max(1, wpm) * Math.max(0.1, speed));
+  let extra = 0;
+  if ("。！？；".includes(ch)) extra = 300;
+  else if ("，、".includes(ch)) extra = 150;
+  return Math.max(30, base + extra);
 }

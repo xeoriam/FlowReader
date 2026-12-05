@@ -5,7 +5,8 @@
 use std::fs;
 use std::path::Path;
 
-use crate::model::{Document, ParaStyle, Paragraph};
+use crate::chapters::{attach_structure, StructureMarker};
+use crate::model::{Document, NodeKind, ParaStyle, Paragraph};
 
 pub type ImportResult<T> = Result<T, ImportError>;
 
@@ -72,7 +73,9 @@ pub fn parse_txt(text: &str) -> Document {
     if title.is_empty() {
         title = "未命名文档".to_string();
     }
-    Document::new(title, paragraphs)
+    let mut doc = Document::new(title, paragraphs);
+    attach_structure(&mut doc, Vec::new());
+    doc
 }
 
 fn classify_plain_line(line: &str) -> (ParaStyle, &str) {
@@ -92,13 +95,21 @@ fn classify_plain_line(line: &str) -> (ParaStyle, &str) {
 
 /// Markdown：标题 → 标题样式；引用 → Quote；其余文本 → 正文。
 /// 代码块内容按原样收为正文段落，不丢弃。
+/// 表格与图片在出现位置记一个回顾节点（见 chapters::attach_structure）。
 pub fn parse_markdown(text: &str) -> Document {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_TABLES);
     let mut title = String::new();
     let mut paragraphs: Vec<Paragraph> = Vec::new();
     let mut current_style = ParaStyle::Body;
     let mut buf = String::new();
     let mut in_code = false;
+    let mut markers: Vec<StructureMarker> = Vec::new();
+    let mut in_table = false;
+    let mut table_summary = String::new();
+    let mut in_image = false;
+    let mut image_alt = String::new();
 
     let flush = |buf: &mut String,
                  style: ParaStyle,
@@ -115,7 +126,7 @@ pub fn parse_markdown(text: &str) -> Document {
         paragraphs.push(Paragraph { text, style });
     };
 
-    for event in Parser::new(text) {
+    for event in Parser::new_ext(text, opts) {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 flush(&mut buf, current_style, &mut paragraphs, &mut title);
@@ -141,7 +152,45 @@ pub fn parse_markdown(text: &str) -> Document {
                 in_code = false;
                 flush(&mut buf, ParaStyle::Body, &mut paragraphs, &mut title);
             }
+            Event::Start(Tag::Table(_)) => {
+                in_table = true;
+                table_summary.clear();
+            }
+            Event::End(TagEnd::Table) => {
+                in_table = false;
+                markers.push(StructureMarker {
+                    para_index: paragraphs.len(),
+                    kind: NodeKind::Table,
+                    summary: if table_summary.trim().is_empty() {
+                        "表格".to_string()
+                    } else {
+                        table_summary.trim().chars().take(40).collect()
+                    },
+                });
+            }
+            Event::Start(Tag::Image { .. }) => {
+                in_image = true;
+                image_alt.clear();
+            }
+            Event::End(TagEnd::Image) => {
+                in_image = false;
+                markers.push(StructureMarker {
+                    para_index: paragraphs.len(),
+                    kind: NodeKind::Image,
+                    summary: if image_alt.trim().is_empty() {
+                        "图片".to_string()
+                    } else {
+                        image_alt.trim().chars().take(40).collect()
+                    },
+                });
+            }
             Event::Text(t) => {
+                if in_table && table_summary.is_empty() {
+                    table_summary.push_str(&t);
+                }
+                if in_image {
+                    image_alt.push_str(&t);
+                }
                 buf.push_str(&t);
                 if in_code {
                     buf.push('\n');
@@ -159,7 +208,9 @@ pub fn parse_markdown(text: &str) -> Document {
     if title.is_empty() {
         title = "未命名文档".to_string();
     }
-    Document::new(title, paragraphs)
+    let mut doc = Document::new(title, paragraphs);
+    attach_structure(&mut doc, markers);
+    doc
 }
 
 /// DOCX：按文档顺序抽取段落文本；表格按“单元格之间用空格连接、每行一格段落”的方式
@@ -173,6 +224,20 @@ pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
     let docx = docx_rs::read_docx(&bytes)
         .map_err(|e| ImportError(format!("解析 DOCX 失败（{}）：{e}", path.display())))?;
     let mut paragraphs: Vec<Paragraph> = Vec::new();
+    let mut markers: Vec<StructureMarker> = Vec::new();
+
+    /// 段落里是否嵌了图片（w:drawing）。
+    fn para_has_drawing(p: &docx_rs::Paragraph) -> bool {
+        p.children.iter().any(|child| {
+            if let docx_rs::ParagraphChild::Run(run) = child {
+                run.children
+                    .iter()
+                    .any(|rc| matches!(rc, docx_rs::RunChild::Drawing(_)))
+            } else {
+                false
+            }
+        })
+    }
 
     fn para_text(p: &docx_rs::Paragraph) -> String {
         let mut out = String::new();
@@ -202,6 +267,7 @@ pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
             "Title" => ParaStyle::Title,
             "Heading1" | "Heading 1" => ParaStyle::Heading1,
             "Heading2" | "Heading 2" => ParaStyle::Heading2,
+            "Heading3" | "Heading 3" => ParaStyle::Heading3,
             _ => ParaStyle::Body,
         }
     }
@@ -209,6 +275,13 @@ pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
     for child in &docx.document.children {
         match child {
             DocumentChild::Paragraph(p) => {
+                if para_has_drawing(p) {
+                    markers.push(StructureMarker {
+                        para_index: paragraphs.len(),
+                        kind: NodeKind::Image,
+                        summary: para_text(p).trim().chars().take(40).collect(),
+                    });
+                }
                 let text = para_text(p);
                 paragraphs.push(Paragraph {
                     text,
@@ -216,6 +289,9 @@ pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
                 });
             }
             DocumentChild::Table(table) => {
+                // 节点位置记在表格展开后的首段。
+                let table_start = paragraphs.len();
+                let mut first_cell = String::new();
                 for row_child in &table.rows {
                     let TableChild::TableRow(row) = row_child;
                     for cell_child in &row.cells {
@@ -232,11 +308,23 @@ pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
                                 }
                             }
                         }
+                        if first_cell.is_empty() && !cell_text.trim().is_empty() {
+                            first_cell = cell_text.clone();
+                        }
                         if !cell_text.trim().is_empty() {
                             paragraphs.push(Paragraph::body(cell_text));
                         }
                     }
                 }
+                markers.push(StructureMarker {
+                    para_index: table_start,
+                    kind: NodeKind::Table,
+                    summary: if first_cell.trim().is_empty() {
+                        "表格".to_string()
+                    } else {
+                        first_cell.trim().chars().take(40).collect()
+                    },
+                });
             }
             _ => {}
         }
@@ -300,7 +388,9 @@ pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
             .unwrap_or("未命名文档")
             .to_string()
     });
-    Ok(Document::new(title, paragraphs))
+    let mut doc = Document::new(title, paragraphs);
+    attach_structure(&mut doc, markers);
+    Ok(doc)
 }
 
 #[cfg(test)]
@@ -348,6 +438,17 @@ mod tests {
         );
         let chars = doc.char_count();
         assert!((60_000..=75_000).contains(&chars), "chars={chars}");
+    }
+
+    #[test]
+    fn markdown_tables_and_images_become_nodes() {
+        let doc = parse_markdown(
+            "# 标题\n\n| 名称 | 数值 |\n| --- | --- |\n| 速度 | 3 |\n\n![示意图](x.png)\n\n正文\n",
+        );
+        assert_eq!(doc.chapters.len(), 1);
+        assert_eq!(doc.nodes.len(), 2, "nodes={:?}", doc.nodes);
+        assert_eq!(doc.nodes[0].kind, crate::model::NodeKind::Table);
+        assert_eq!(doc.nodes[1].kind, crate::model::NodeKind::Image);
     }
 
     #[test]

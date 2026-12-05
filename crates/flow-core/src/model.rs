@@ -3,13 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 段落样式。只保留阅读必需的四种，不做复杂排版。
+/// 段落样式。只保留阅读必需的几种，不做复杂排版。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParaStyle {
     Title,
     Heading1,
     Heading2,
+    Heading3,
     Body,
     Quote,
 }
@@ -38,6 +39,53 @@ impl Paragraph {
 pub struct Document {
     pub title: String,
     pub paragraphs: Vec<Paragraph>,
+    /// 自动分章结果（见 chapters::detect_chapters；旧数据缺失时为空）。
+    #[serde(default)]
+    pub chapters: Vec<Chapter>,
+    /// 图表回顾节点（见 chapters::attach_structure；旧数据缺失时为空）。
+    #[serde(default)]
+    pub nodes: Vec<ReviewNode>,
+}
+
+/// 自动分出的章节：level 1 = 部分/篇，2 = 章，3 = 节/小节。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chapter {
+    pub title: String,
+    pub level: u8,
+    /// 起始段落在 Document.paragraphs 中的下标（含）。
+    pub start_para: usize,
+    /// 结束段落下标（含）。
+    pub end_para: usize,
+}
+
+impl Chapter {
+    /// 该章的段落数。
+    pub fn para_count(&self) -> usize {
+        self.end_para.saturating_sub(self.start_para) + 1
+    }
+}
+
+/// 图表在正文中的位置（导入时由各导入器记录）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    Table,
+    Image,
+}
+
+/// 侧边栏“回顾节点”的一条：点它跳回图表在正文中的位置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewNode {
+    pub id: String,
+    /// 所属章节名（用于侧边栏分组显示）。
+    pub chapter: String,
+    /// 显示名（默认“表格 N / 图片 N”，用户可改名）。
+    pub title: String,
+    /// 图表标题或前后文字摘要。
+    pub summary: String,
+    /// 图表在 Document.paragraphs 中的下标。
+    pub para_index: usize,
+    pub kind: NodeKind,
 }
 
 impl Document {
@@ -45,6 +93,8 @@ impl Document {
         Self {
             title: title.into(),
             paragraphs,
+            chapters: Vec::new(),
+            nodes: Vec::new(),
         }
     }
 
@@ -92,7 +142,7 @@ pub fn wrap_paragraph(p: &Paragraph, para_index: usize, chars_per_line: usize) -
     }
     if matches!(
         p.style,
-        ParaStyle::Title | ParaStyle::Heading1 | ParaStyle::Heading2
+        ParaStyle::Title | ParaStyle::Heading1 | ParaStyle::Heading2 | ParaStyle::Heading3
     ) {
         return vec![Line {
             text: p.text.clone(),

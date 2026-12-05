@@ -30,6 +30,24 @@ pub struct Progress {
     pub line_index: usize,
     pub speed: f64,
     pub updated_at: i64,
+    /// 氛围音状态（v2 §1.3：随阅读会话保存；旧进度文件缺失时为空）。
+    #[serde(default)]
+    pub ambience: Option<AmbienceState>,
+}
+
+/// 氛围音状态：已选声音及各自音量、是否全部静音。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AmbienceState {
+    #[serde(default)]
+    pub sounds: Vec<AmbienceSound>,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AmbienceSound {
+    pub id: String,
+    pub vol: f32,
 }
 
 /// 解析 source 对应的文件路径：

@@ -15,9 +15,22 @@
 
   let speed = $state(1.2);
   let noise = $state(true);
-  let font = $state("思源宋体");
+  let font = $state("宋体");
+  const HOME_FONTS = ["宋体", "黑体", "楷体", "圆体"];
 
   onMount(async () => {
+    try {
+      const saved = localStorage.getItem("flowreader-font");
+      const map: Record<string, string> = {
+        song: "宋体",
+        hei: "黑体",
+        kai: "楷体",
+        yuan: "圆体",
+      };
+      if (saved && map[saved]) font = map[saved];
+    } catch {
+      /* 忽略 */
+    }
     try {
       backend = await invoke("greet", { name: "FlowReader" });
     } catch {
@@ -93,14 +106,29 @@
       <button onclick={() => (noise = !noise)}>{noise ? "关闭" : "开启"}</button>
     </article>
 
-    <!-- 字体 -->
+    <!-- 字体：一个格子，点按切换 -->
     <article class="bento">
       <p class="eyebrow">字体</p>
       <p class="big">{font}</p>
-      <div class="row">
-        <button onclick={() => (font = "思源宋体")}>思源宋体</button>
-        <button onclick={() => (font = "苹方")}>苹方</button>
-      </div>
+      <button
+        onclick={() => {
+          const i = HOME_FONTS.indexOf(font);
+          font = HOME_FONTS[(i + 1) % HOME_FONTS.length];
+          try {
+            const map: Record<string, string> = {
+              宋体: "song",
+              黑体: "hei",
+              楷体: "kai",
+              圆体: "yuan",
+            };
+            localStorage.setItem("flowreader-font", map[font] ?? "song");
+          } catch {
+            /* 忽略 */
+          }
+        }}
+      >
+        切换字体
+      </button>
     </article>
 
     <!-- 书架 -->
@@ -165,6 +193,16 @@
     }
   }
 
+  /* 横屏（手机横置）：Bento 网格改为两列宽排，卡片不溢出、不挤压 */
+  @media (orientation: landscape) and (max-width: 900px) {
+    .grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .hero {
+      grid-column: span 2;
+    }
+  }
+
   .eyebrow {
     color: var(--text-3);
     font-size: 13px;
@@ -186,12 +224,6 @@
     color: var(--text-2);
     font-size: 14px;
     margin: 4px 0;
-  }
-
-  .row {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
   }
 
   /* 流动阅读预览：焦点行橙色指示 + 淡入 */
