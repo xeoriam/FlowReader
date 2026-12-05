@@ -4,12 +4,13 @@
 
   let { onDone }: { onDone: () => void } = $props();
 
-  // 开屏时间线（总计约 1 秒）——宫崎骏动漫风木质格纹窗：
-  // in（0–320ms）：窗户 + 小猫浮现
-  // hold（320–680ms）：停留；小猫呼吸、轻轻点头，约 480ms 时眨一次眼；云慢慢飘
-  // out（680–1010ms）：伴随木窗咯吱声，两扇窗格向左右滑开，露出蓝天；随后整幕淡去，露出首页
-  // 声音：约 300ms 时小猫轻叫一声；680ms 窗开时咯吱一声（尽力播放，浏览器不允许自动播放时会静默跳过）
-  let phase = $state<"in" | "hold" | "out">("in");
+  // 开屏时间线（总计约 1 秒）——宫崎骏动漫风木质格纹窗，像素块绘画：
+  // in（0–250ms）：窗户 + 小猫浮现
+  // open（250–700ms）：伴随木窗咯吱声，两扇窗格向左右滑开，露出像素蓝天；
+  //   小猫呼吸、轻轻点头，约 480ms 时眨一次眼；550ms 时小猫轻叫一声（开窗在前，喵声在后）
+  // out（700–1000ms）：整幕淡去，露出首页
+  // 声音尽力播放，浏览器不允许自动播放时会静默跳过
+  let phase = $state<"in" | "open" | "out">("in");
   let night = $state(false);
   let blink = $state(false);
   let done = false;
@@ -65,22 +66,22 @@
       return;
     }
     later(() => {
-      phase = "hold";
-    }, 320);
-    later(() => {
-      playSound(meowAudio);
-    }, 300);
+      phase = "open";
+      playSound(creakAudio);
+    }, 250);
     later(() => {
       blink = true;
     }, 480);
+    later(() => {
+      playSound(meowAudio);
+    }, 550);
     later(() => {
       blink = false;
     }, 620);
     later(() => {
       phase = "out";
-      playSound(creakAudio);
-    }, 680);
-    later(finish, 1010);
+    }, 700);
+    later(finish, 1000);
     // 兜底：1.5 秒内一定消失，绝不卡住用户
     later(finish, 1500);
   });
@@ -96,7 +97,7 @@
   class="splash"
   class:night
   class:phase-in={phase === "in"}
-  class:phase-hold={phase === "hold"}
+  class:phase-open={phase === "open"}
   class:phase-out={phase === "out"}
   onclick={skip}
   role="presentation"
@@ -104,13 +105,7 @@
   <div class="content">
     <div class="scene">
       <div class="window" aria-label="FlowReader window">
-        <div class="sky" aria-hidden="true">
-          <div class="sun"></div>
-          <div class="cloud c1"></div>
-          <div class="cloud c2"></div>
-          <div class="hill h1"></div>
-          <div class="hill h2"></div>
-        </div>
+        <img class="sky" src="/splash-sky.png" alt="" aria-hidden="true" draggable="false" />
         <div class="sash sash-l" aria-hidden="true">
           <div class="bar bar-h1"></div>
           <div class="bar bar-h2"></div>
@@ -145,12 +140,12 @@
     cursor: pointer;
     background: #fff8ec;
     -webkit-tap-highlight-color: transparent;
-    transition: background-color 0.33s ease;
+    transition: background-color 0.3s ease;
   }
   .splash.night {
     background: #f5efe0;
   }
-  /* 拉开后幕布淡去，首页从窗后透出来 */
+  /* 淡出时幕布一起淡去，首页从窗后透出来 */
   .splash.phase-out {
     background-color: transparent;
   }
@@ -175,7 +170,7 @@
     width: min(76vw, 300px);
   }
 
-  /* —— 宫崎骏风木质格纹窗 —— */
+  /* —— 宫崎骏风木质格纹窗（像素块绘画） —— */
   .window {
     position: relative;
     aspect-ratio: 3 / 3.4;
@@ -187,66 +182,18 @@
       10px 12px 0 rgba(138, 103, 66, 0.14);
     background: #bfe3f2;
   }
+  /* 像素块天空：整幅都是大像素块画的蓝天、太阳、云和小山丘 */
   .sky {
     position: absolute;
     inset: 0;
-    background: linear-gradient(180deg, #a8d8ea 0%, #cdeaf5 45%, #eaf6fb 68%, #e4efc9 100%);
-  }
-  .sun {
-    position: absolute;
-    top: 11%;
-    right: 13%;
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
-    background: radial-gradient(circle, #fff6c2 0%, #ffe98a 55%, rgba(255, 233, 138, 0) 76%);
-  }
-  .cloud {
-    position: absolute;
-    background: rgba(255, 255, 255, 0.92);
-    border-radius: 999px;
-  }
-  .cloud.c1 {
-    top: 17%;
-    left: 9%;
-    width: 54px;
-    height: 16px;
-    animation: drift 5s ease-in-out infinite alternate;
-  }
-  .cloud.c2 {
-    top: 32%;
-    left: 46%;
-    width: 38px;
-    height: 12px;
-    animation: drift 6s ease-in-out infinite alternate-reverse;
-  }
-  @keyframes drift {
-    from {
-      transform: translateX(-4px);
-    }
-    to {
-      transform: translateX(5px);
-    }
-  }
-  .hill {
-    position: absolute;
-    bottom: -8px;
-    border-radius: 50% 50% 0 0 / 100% 100% 0 0;
-  }
-  .hill.h1 {
-    left: -18%;
-    width: 75%;
-    height: 30%;
-    background: #a8c98d;
-  }
-  .hill.h2 {
-    right: -14%;
-    width: 68%;
-    height: 24%;
-    background: #8fbf74;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    image-rendering: pixelated;
+    user-select: none;
   }
 
-  /* 两扇窗格：木质格纹 + 玻璃反光；拉开时向左右滑进窗框 */
+  /* 两扇窗格：木质格纹 + 玻璃反光；开窗时向左右滑进窗框 */
   .sash {
     position: absolute;
     top: 0;
@@ -262,9 +209,11 @@
   .sash-r {
     right: 0;
   }
+  .splash.phase-open .sash-l,
   .splash.phase-out .sash-l {
     transform: translateX(-103%);
   }
+  .splash.phase-open .sash-r,
   .splash.phase-out .sash-r {
     transform: translateX(103%);
   }
@@ -335,8 +284,8 @@
     image-rendering: pixelated;
     user-select: none;
   }
-  /* 停留时轻轻呼吸 + 点头 */
-  .splash.phase-hold .kitten {
+  /* 开窗停留时轻轻呼吸 + 点头 */
+  .splash.phase-open .kitten {
     animation: breathe 0.36s ease-in-out;
   }
   @keyframes breathe {
@@ -398,7 +347,7 @@
       width 0.3s cubic-bezier(0.22, 1, 0.36, 1),
       opacity 0.2s ease-in;
   }
-  .splash.phase-hold .rule,
+  .splash.phase-open .rule,
   .splash.phase-out .rule {
     width: 56px;
   }
@@ -413,9 +362,9 @@
   .splash.phase-in .scene {
     transform: translateY(10px) scale(0.94);
   }
-  .splash.phase-hold .scene,
-  .splash.phase-hold .wordmark,
-  .splash.phase-hold .rule {
+  .splash.phase-open .scene,
+  .splash.phase-open .wordmark,
+  .splash.phase-open .rule {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
@@ -431,10 +380,6 @@
   .splash.phase-out .rule {
     opacity: 0;
   }
-  /* 场景稍晚一点再淡去，让开窗的动作先看清楚 */
-  .splash.phase-out .scene {
-    transition-delay: 0.12s;
-  }
 
   @media (prefers-reduced-motion: reduce) {
     .scene,
@@ -443,8 +388,7 @@
     .sash {
       transition-duration: 0.15s;
     }
-    .splash.phase-hold .kitten,
-    .cloud {
+    .splash.phase-open .kitten {
       animation: none;
     }
   }
