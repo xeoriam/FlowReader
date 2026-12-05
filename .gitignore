@@ -16,3 +16,4 @@ vite.config.ts.timestamp-*
 /src-tauri/gen/android/app/.cxx
 /src-tauri/gen/android/local.properties
 /crates/flow-core/target
+/static/piper/

@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { createMeasurer, wrapDocument } from "$lib/reader";
   import { currentBook, currentDoc } from "$lib/store";
+  import Icon from "$lib/Icon.svelte";
   import type { BookInfo, Progress } from "$lib/types";
 
   // M0：验证前后端是否调通（后端 greet 命令）
@@ -88,12 +89,12 @@
         <p class="line focus">马克思主义的基本方法：辩证唯物主义和历史唯物主义。</p>
         <p class="line dim">马克思主义产生的条件：社会根源、阶级基础、直接理论来源。</p>
       </div>
-      <button class="primary" onclick={openReader}>继续浮现阅读</button>
+      <button class="primary" onclick={openReader}><Icon name="play" size={16} /> 继续浮现阅读</button>
     </article>
 
     <!-- 倍速 -->
     <article class="bento">
-      <p class="eyebrow">倍速</p>
+      <p class="eyebrow"><Icon name="speed" size={14} /> 倍速</p>
       <p class="big">{speed.toFixed(1)}×</p>
       <input type="range" min="0.5" max="3" step="0.1" bind:value={speed} aria-label="倍速" />
       <p class="muted">约 {Math.round(220 * speed)} 字 / 分钟</p>
@@ -101,14 +102,14 @@
 
     <!-- 白噪音 -->
     <article class="bento">
-      <p class="eyebrow">白噪音</p>
+      <p class="eyebrow"><Icon name="rain" size={14} /> 白噪音</p>
       <p class="big">{noise ? "雨声 · 开" : "已关闭"}</p>
       <button onclick={() => (noise = !noise)}>{noise ? "关闭" : "开启"}</button>
     </article>
 
     <!-- 字体：一个格子，点按切换 -->
     <article class="bento">
-      <p class="eyebrow">字体</p>
+      <p class="eyebrow"><Icon name="font" size={14} /> 字体</p>
       <p class="big">{font}</p>
       <button
         onclick={() => {
@@ -133,14 +134,14 @@
 
     <!-- 书架 -->
     <article class="bento">
-      <p class="eyebrow">书架</p>
+      <p class="eyebrow"><Icon name="book" size={14} /> 书架</p>
       <p class="big">{book ? "1 本书" : "3 本书"}</p>
       <p class="muted">{book?.title ?? "考研政治背诵笔记 · 考研英语阅读话题 · 生化能量代谢"}</p>
     </article>
 
     <!-- 后端连接状态（M0 验证用） -->
     <article class="bento">
-      <p class="eyebrow">后端状态</p>
+      <p class="eyebrow"><Icon name="settings" size={14} /> 后端状态</p>
       <p class="muted">{backend}</p>
     </article>
   </section>
@@ -207,6 +208,15 @@
     color: var(--text-3);
     font-size: 13px;
     margin: 0 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 
   h1 {

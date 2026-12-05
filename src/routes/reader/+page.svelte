@@ -2,7 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { goto } from "$app/navigation";
   import { page } from "$app/stores";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { currentBook, currentDoc } from "$lib/store";
   import {
     buildCharStream,
@@ -11,12 +11,16 @@
     DEFAULT_WPM,
     lineDurationSecs,
     nextReadable,
+    splitFocusUnits,
+    unitDelayMs,
     wrapDocument,
     wpmAtSpeed,
     type CharStream,
   } from "$lib/reader";
   import { AMBIENCE_DEFS, AmbienceMixer, type AmbienceId } from "$lib/ambience";
-  import { ReaderTts } from "$lib/tts";
+  import { VOICE_OPTIONS, VoiceTts, type LoadProgress, type TtsLang } from "$lib/tts";
+  import Icon from "$lib/Icon.svelte";
+  import type { IconName } from "$lib/icons";
   import type { FlowDocument, ReaderLine, ReviewNode } from "$lib/types";
 
   // ---------- 字体选项（v2 §2.2：收进一个按钮格子，功能不减） ----------
@@ -33,6 +37,20 @@
     FONTS.map((f) => [f.key, f.label]),
   );
   const FONT_PREF_KEY = "flowreader-font";
+  const VOICE_ZH_KEY = "flowreader-voice-zh";
+  const VOICE_EN_KEY = "flowreader-voice-en";
+
+  // 氛围音图标（v3 §5：线条图标，emoji 全部去掉）
+  const AMB_ICON: Record<AmbienceId, IconName> = {
+    rain: "rain",
+    white: "white",
+    pink: "pink",
+    brown: "brown",
+    ocean: "ocean",
+    fire: "fire",
+    wind: "wind",
+    forest: "forest",
+  };
 
   // ---------- 状态 ----------
   let doc: FlowDocument | null = null;
@@ -44,9 +62,12 @@
   let fontSize = $state(22);
   let ttsOn = $state(true);
   let ttsLangPref = $state<"auto" | "zh" | "en">("auto");
+  let ttsVoiceZh = $state("piper-huayan");
+  let ttsVoiceEn = $state("kokoro-heart");
+  let ttsLoad = $state<LoadProgress | null>(null);
+  let ttsFallback = $state(false);
   let loading = $state(true);
   let error = $state("");
-  let ttsHint = $state("");
   let orientation = $state<"portrait" | "landscape">("portrait");
   let bookId = $state("politics-2027");
   let bookTitle = $state("");
@@ -69,11 +90,13 @@
   let nodeDeleted = $state<string[]>([]);
   let renamingNode = $state<string | null>(null);
 
-  // v2 §3：专注浮块（可拖动）
-  let floatPos = $state({ x: 0, y: 0 });
-  let floatPlaced = $state(false);
+  // v3 §3：底部栏收起态（只留一行最小控制条）
+  let dockOpen = $state(true);
 
-  // v2 §4：简约模式
+  // v3 §2：逐字焦点（当前行按字/词切分，焦点逐单元滑动）
+  let focusUnit = $state(0);
+
+  // v2 §4 + v3 §4：简约模式（单行传送带）
   let minimal = $state(false);
   let minPlaying = $state(false);
   let charStream: CharStream | null = $state(null);
@@ -82,15 +105,24 @@
   let orbPos = $state({ x: 0, y: 0 });
   let orbPlaced = $state(false);
   let orbMenuOpen = $state(false);
+  let minLineEl: HTMLDivElement | null = $state(null);
+  let minLineW = $state(0);
+  let minCharW = $state(0);
+  let stripStepMs = $state(200);
 
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  // 播放循环代际：暂停/切行时旧循环立即失效。
+  let playToken = 0;
   let charTimer: ReturnType<typeof setTimeout> | null = null;
-  const tts = new ReaderTts(() => {
-    // 语音列表异步加载完成后再提示一次（若仍无中文语音）。
-    if (ttsOn && !tts.hasVoice("zh")) {
-      ttsHint = "本机无中文语音，将用默认语音朗读；可在系统设置里安装中文语音。";
-    }
-  });
+
+  // v3 §1：内置开源音源（Kokoro 英文 + Piper 中文/英文备选 + 系统兜底）
+  const voice = new VoiceTts();
+  voice.onLoadProgress = (p) => {
+    ttsLoad = p;
+  };
+  voice.onEngineChange = (v) => {
+    ttsFallback = v;
+  };
+
   let viewportEl: HTMLDivElement | null = $state(null);
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -109,8 +141,13 @@
     return out;
   });
 
+  // 当前行切成的焦点单元（中文单字 / 英文单词）。
+  const focusUnits = $derived(focusLine ? splitFocusUnits(focusLine.text) : []);
+  const focusUnitClamped = $derived(
+    focusUnits.length > 0 ? Math.min(focusUnit, focusUnits.length - 1) : 0,
+  );
+
   // 当前章节（level ≤ 2 的最近一章）与章内段号。
-  // 注：doc 在顶层被 TS 收窄为 null，用 as 取回声明类型。
   const chapters2 = $derived(
     ((doc as FlowDocument | null)?.chapters ?? []).filter((c) => c.level <= 2),
   );
@@ -150,17 +187,17 @@
     ).length,
   );
 
-  // 简约模式：焦点字前后窗口。
-  const minWindow = $derived.by(() => {
-    if (!charStream) return { before: "", focus: "", after: "" };
-    const t = charStream.text;
-    const i = Math.min(Math.max(0, charIndex), Math.max(0, t.length - 1));
-    return {
-      before: t.slice(Math.max(0, i - 14), i),
-      focus: t[i] ?? "",
-      after: t.slice(i + 1, i + 25),
-    };
+  // 简约模式：单行传送带的字符窗口（焦点前后各一段，避免整章几万个 span）。
+  const minFontSize = $derived(fontSize + (orientation === "landscape" ? 10 : 4));
+  const minWin = $derived.by(() => {
+    if (!charStream) return { start: 0, chars: [] as string[] };
+    const start = Math.max(0, charIndex - 80);
+    const end = Math.min(charStream.text.length, charIndex + 160);
+    return { start, chars: [...charStream.text.slice(start, end)] };
   });
+  const stripX = $derived(
+    Math.round(minLineW * 0.33) - (charIndex - minWin.start) * (minCharW || minFontSize),
+  );
 
   function showToast(msg: string) {
     toastMsg = msg;
@@ -189,18 +226,30 @@
     orientation = window.innerWidth / window.innerHeight > 1.1 ? "landscape" : "portrait";
   }
 
+  function measureMinimal() {
+    if (!minLineEl) return;
+    minLineW = minLineEl.clientWidth;
+    try {
+      const measure = createMeasurer(minFontSize, FONT_CSS[fontKey] ?? FONT_CSS.song);
+      const sample = "意识是人脑的机能和属性，世界是物质的。";
+      minCharW = measure(sample) / [...sample].length;
+    } catch {
+      minCharW = minFontSize;
+    }
+  }
+
   function onResize() {
     updateOrientation();
     if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(rewrap, 200);
+    resizeTimer = setTimeout(() => {
+      rewrap();
+      measureMinimal();
+    }, 200);
   }
 
-  // ---------- 播放控制 ----------
-  function clearTimer() {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
+  // ---------- 播放控制（v3：异步循环，行推进由音频播完/节拍器驱动） ----------
+  function sleep(ms: number) {
+    return new Promise<void>((r) => setTimeout(r, ms));
   }
 
   async function saveProgress() {
@@ -219,46 +268,68 @@
     }
   }
 
-  function speakCurrent() {
-    if (!ttsOn || !tts.supported) return;
-    const line = lines[index];
-    if (!line || line.text.trim() === "") return;
-    const res = tts.speak(line.text, speed);
-    if (!res.ok) {
-      ttsHint = "朗读启动失败，请确认浏览器允许音频播放后重试。";
-    } else if (res.fallback && res.lang === "zh") {
-      ttsHint = "本机无中文语音，将用默认语音朗读；可在系统设置里安装中文语音。";
-    } else {
-      ttsHint = "";
+  /** 非朗读模式：焦点按单元节拍滑动，播完本行停留时间后返回。 */
+  async function runUnitTicker(units: string[], totalMs: number, token: number) {
+    const delays = units.map((u) => unitDelayMs(u, DEFAULT_WPM, speed));
+    const sum = delays.reduce((a, b) => a + b, 0) || 1;
+    const scale = totalMs / sum;
+    for (let i = 0; i < units.length; i++) {
+      if (token !== playToken || !playing) return;
+      focusUnit = i;
+      await sleep(Math.max(20, delays[i] * scale));
     }
   }
 
-  function scheduleNext() {
-    clearTimer();
-    if (!playing) return;
-    const line = lines[index];
-    if (!line) {
-      setPlaying(false);
-      return;
-    }
-    const extra = line.isHeading ? 0.5 : 0;
-    const ms = (lineDurationSecs(line.text, DEFAULT_WPM, speed) + extra) * 1000;
-    timer = setTimeout(() => {
+  async function playLoop(token: number) {
+    while (token === playToken && playing) {
+      const line = lines[index];
+      if (!line) {
+        setPlaying(false);
+        return;
+      }
+      focusUnit = 0;
+      const units = splitFocusUnits(line.text);
+      const lineSecs =
+        lineDurationSecs(line.text, DEFAULT_WPM, speed) + (line.isHeading ? 0.5 : 0);
+      if (ttsOn) {
+        const res = await voice.speak(line.text, speed, {
+          onTime: (elapsed, duration) => {
+            if (token !== playToken || units.length === 0) return;
+            focusUnit = Math.min(
+              units.length - 1,
+              Math.floor((elapsed / Math.max(0.01, duration)) * units.length),
+            );
+          },
+        });
+        ttsFallback = voice.usingSystemFallback;
+        if (token !== playToken || !playing) return;
+        if (res.ok && res.engine !== "system") {
+          await sleep(200);
+        } else {
+          // 系统语音兜底或朗读失败：用节拍器走完本行（焦点照常滑动）。
+          await runUnitTicker(units, lineSecs * 1000, token);
+        }
+      } else {
+        await runUnitTicker(units, lineSecs * 1000, token);
+      }
+      if (token !== playToken || !playing) return;
       const ni = nextReadable(lines, index + 1);
       if (ni < 0) {
         setPlaying(false);
         return;
       }
       index = ni;
-      speakCurrent();
       void saveProgress();
-      scheduleNext();
-    }, ms);
+    }
+  }
+
+  function restartLoop() {
+    const token = ++playToken;
+    if (playing) void playLoop(token);
   }
 
   function setPlaying(v: boolean) {
     playing = v;
-    clearTimer();
     if (v) {
       // 恢复上次会话的氛围音（需用户手势，播放键点按正好满足）。
       if (amb.rememberedIds.length > 0 && amb.activeIds.length === 0) {
@@ -273,10 +344,10 @@
         return;
       }
       index = ni;
-      speakCurrent();
-      scheduleNext();
+      restartLoop();
     } else {
-      tts.stop();
+      playToken++;
+      voice.stop();
       void saveProgress();
     }
   }
@@ -284,11 +355,11 @@
   function step(delta: number) {
     const target = delta > 0 ? nextReadable(lines, index + 1) : index - 1;
     if (target >= 0 && target < lines.length) {
+      playToken++;
+      voice.stop();
       index = target;
-      if (playing) {
-        speakCurrent();
-        scheduleNext();
-      }
+      focusUnit = 0;
+      restartLoop();
       void saveProgress();
     }
   }
@@ -298,11 +369,11 @@
       (l) => l.paraIndex >= paraIndex && l.text.trim() !== "",
     );
     if (li >= 0) {
+      playToken++;
+      voice.stop();
       index = li;
-      if (playing) {
-        speakCurrent();
-        scheduleNext();
-      }
+      focusUnit = 0;
+      restartLoop();
       void saveProgress();
     }
   }
@@ -341,25 +412,42 @@
     void saveProgress();
   }
 
-  // ---------- 朗读开关与语言偏好 ----------
+  // ---------- 朗读开关、语言与音色偏好 ----------
   function toggleTts() {
     ttsOn = !ttsOn;
-    if (!ttsOn) {
-      tts.stop();
-      ttsHint = "";
-    } else {
-      speakCurrent();
-      if (!tts.supported) ttsHint = "当前环境不支持朗读，已切换为纯流动阅读。";
-    }
+    voice.setEnabled(ttsOn);
+    if (ttsOn && playing) restartLoop();
   }
 
   function setTtsLang(pref: "auto" | "zh" | "en") {
     ttsLangPref = pref;
-    tts.langPref = pref;
-    if (playing) speakCurrent();
+    voice.langPref = pref;
+    if (playing) restartLoop();
   }
 
-  // ---------- 简约模式（v2 §4） ----------
+  function setVoice(lang: TtsLang, id: string) {
+    if (lang === "zh") {
+      ttsVoiceZh = id;
+      voice.voicePref.zh = id;
+      try {
+        localStorage.setItem(VOICE_ZH_KEY, id);
+      } catch {
+        /* 忽略 */
+      }
+    } else {
+      ttsVoiceEn = id;
+      voice.voicePref.en = id;
+      try {
+        localStorage.setItem(VOICE_EN_KEY, id);
+      } catch {
+        /* 忽略 */
+      }
+    }
+    ttsFallback = false;
+    if (playing) restartLoop();
+  }
+
+  // ---------- 简约模式（v2 §4 + v3 §4：严格单行传送带，横竖屏都适配） ----------
   function enterMinimal() {
     if (!doc) return;
     const ch = currentChapter;
@@ -381,6 +469,7 @@
     minimal = true;
     minPlaying = wasPlaying;
     orbMenuOpen = false;
+    void tick().then(measureMinimal);
     if (minPlaying) scheduleChar();
   }
 
@@ -402,6 +491,7 @@
     let delay = charDelayMs(charStream.text[i], DEFAULT_WPM, speed);
     // 跨段落边界略作停顿。
     if (charStream.paraOf[i + 1] !== charStream.paraOf[i]) delay += 400;
+    stripStepMs = delay;
     charTimer = setTimeout(() => {
       charIndex = Math.min(charIndex + 1, charStream!.text.length - 1);
       scheduleChar();
@@ -455,22 +545,6 @@
     };
   }
 
-  // 专注浮块拖动：记录起点位置，移动时改 left/top。
-  let floatStart = { x: 0, y: 0, left: 0, top: 0 };
-  function onFloatPointerDown(e: PointerEvent) {
-    if ((e.target as HTMLElement).closest("button")) return;
-    floatStart = { x: e.clientX, y: e.clientY, left: floatPos.x, top: floatPos.y };
-    dragHandler(
-      (dx, dy) => {
-        floatPos = {
-          x: Math.min(Math.max(0, floatStart.left + dx), window.innerWidth - 230),
-          y: Math.min(Math.max(0, floatStart.top + dy), window.innerHeight - 110),
-        };
-      },
-      () => {},
-    )(e);
-  }
-
   // 悬浮球拖动。
   let orbStart = { x: 0, y: 0, left: 0, top: 0 };
   function onOrbPointerDown(e: PointerEvent) {
@@ -488,7 +562,7 @@
     )(e);
   }
 
-  // 简约文字区：点按暂停/继续，横滑快进。
+  // 简约传送带：点按暂停/继续，横滑快进。
   let seekStart = { x: 0, index: 0 };
   function onTickerPointerDown(e: PointerEvent) {
     seekStart = { x: e.clientX, index: charIndex };
@@ -506,6 +580,21 @@
     )(e);
   }
 
+  // v3 §3：点屏幕其他区域 → 底部栏自动归位为收起态（只留一行最小控制条）。
+  // 选完设置不立即收起；只有“点其他区域”才触发。
+  function onPageTap(e: MouseEvent) {
+    const t = e.target as HTMLElement;
+    if (
+      t.closest(
+        ".controls, .dock, .drawer, .font-pop, .orb-menu, .topbar, .toast, .backdrop",
+      )
+    ) {
+      return;
+    }
+    dockOpen = false;
+    fontPanelOpen = false;
+  }
+
   // ---------- 加载 ----------
   onMount(async () => {
     bookId = $page.url.searchParams.get("book") ?? "politics-2027";
@@ -514,12 +603,18 @@
     try {
       const savedFont = localStorage.getItem(FONT_PREF_KEY);
       if (savedFont && FONT_CSS[savedFont]) fontKey = savedFont;
+      const savedZh = localStorage.getItem(VOICE_ZH_KEY);
+      if (savedZh && (VOICE_OPTIONS.some((v) => v.id === savedZh) || savedZh === "system")) {
+        ttsVoiceZh = savedZh;
+        voice.voicePref.zh = savedZh;
+      }
+      const savedEn = localStorage.getItem(VOICE_EN_KEY);
+      if (savedEn && (VOICE_OPTIONS.some((v) => v.id === savedEn) || savedEn === "system")) {
+        ttsVoiceEn = savedEn;
+        voice.voicePref.en = savedEn;
+      }
     } catch {
       /* 忽略 */
-    }
-    if (!tts.supported) {
-      ttsHint = "当前环境不支持朗读，已切换为纯流动阅读。";
-      ttsOn = false;
     }
     try {
       const [loadedDoc, saved] = await Promise.all([
@@ -554,24 +649,33 @@
       error = `文档加载失败：${e instanceof Error ? e.message : String(e)}`;
       loading = false;
     }
-    // 浮块与悬浮球默认位置（右下角）。
-    floatPos = { x: Math.max(8, window.innerWidth - 240), y: Math.max(8, window.innerHeight - 210) };
-    floatPlaced = true;
+    // 悬浮球默认位置（右下角）。
     orbPos = { x: Math.max(8, window.innerWidth - 56), y: Math.max(8, window.innerHeight - 180) };
     orbPlaced = true;
   });
 
   onDestroy(() => {
-    clearTimer();
+    playToken++;
+    voice.stop();
     clearCharTimer();
-    tts.stop();
     amb.stopAll();
     window.removeEventListener("resize", onResize);
     void saveProgress();
   });
 </script>
 
-<main class="reader-page">
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -- 底部栏“点其他区域自动归位”需要容器级点按监听 -->
+<main
+  class="reader-page"
+  onclick={onPageTap}
+  onkeydown={(e) => {
+    if (e.key === "Escape") {
+      dockOpen = false;
+      fontPanelOpen = false;
+      drawerOpen = false;
+    }
+  }}
+>
   {#if toastMsg}
     {#key toastKey}
       <div class="toast">{toastMsg}</div>
@@ -579,17 +683,29 @@
   {/if}
 
   {#if minimal && charStream}
-    <!-- 简约模式：只留文字 + 边缘悬浮球 -->
-    <div
-      class="minimal-view"
-      style="--read-size: {fontSize + 4}px; --read-font: {FONT_CSS[fontKey]}"
-      onpointerdown={onTickerPointerDown}
-      role="button"
-      tabindex="0"
-      aria-label="简约阅读：点按暂停或继续，横滑快进"
-    >
-      <div class="ticker">
-        <span class="tk-before">{minWindow.before}</span><span class="tk-focus">{minWindow.focus}</span><span class="tk-after">{minWindow.after}</span>
+    <!-- 简约模式：严格单行传送带 + 边缘悬浮球 -->
+    <div class="minimal-view {orientation}">
+      <div
+        class="min-line"
+        bind:this={minLineEl}
+        style="--read-size: {minFontSize}px; --read-font: {FONT_CSS[fontKey]}"
+        onpointerdown={onTickerPointerDown}
+        role="button"
+        tabindex="0"
+        aria-label="简约阅读：点按暂停或继续，横滑快进"
+      >
+        <div
+          class="min-strip"
+          style="transform: translateX({stripX}px); transition: transform {stripStepMs}ms linear;"
+        >
+          {#each minWin.chars as ch, k}
+            {@const rel = minWin.start + k}
+            <span
+              class:tk-focus={rel === charIndex}
+              class:tk-before={rel < charIndex}
+            >{ch}</span>
+          {/each}
+        </div>
       </div>
       <p class="min-hint muted">{minPlaying ? "流动中 · 点按暂停 · 横滑快进" : "已暂停 · 点按继续"}</p>
     </div>
@@ -600,7 +716,7 @@
         onpointerdown={onOrbPointerDown}
         aria-label="简约模式菜单"
       >
-        ●
+        <Icon name="orb" size={20} />
       </button>
       {#if orbMenuOpen}
         <div
@@ -611,9 +727,13 @@
             {minPlaying ? "暂停" : "继续"}
           </button>
           <div class="orb-speed">
-            <button class="capsule" onclick={() => (speed = Math.max(0.5, +(speed - 0.1).toFixed(1)))}>−</button>
+            <button class="capsule" onclick={() => (speed = Math.max(0.5, +(speed - 0.1).toFixed(1)))} aria-label="减速">
+              <Icon name="minus" size={14} />
+            </button>
             <span>{speed.toFixed(1)}×</span>
-            <button class="capsule" onclick={() => (speed = Math.min(3, +(speed + 0.1).toFixed(1)))}>＋</button>
+            <button class="capsule" onclick={() => (speed = Math.min(3, +(speed + 0.1).toFixed(1)))} aria-label="加速">
+              <Icon name="plus" size={14} />
+            </button>
           </div>
           <button class="capsule" onclick={exitMinimal}>退出简约</button>
         </div>
@@ -621,11 +741,11 @@
     {/if}
   {:else}
     <header class="topbar">
-      <button class="back" onclick={() => goto("/")}>‹ 书架</button>
+      <button class="back" onclick={() => goto("/")}><Icon name="chevron-left" size={16} /> 书架</button>
       <div class="title">{bookTitle || "FlowReader"}</div>
       <div class="top-actions">
-        <button class="capsule sm" onclick={() => (drawerOpen = true)}>目录</button>
-        <button class="capsule sm" onclick={enterMinimal}>简约</button>
+        <button class="capsule sm" onclick={() => (drawerOpen = true)}><Icon name="book" size={15} /> 目录</button>
+        <button class="capsule sm" onclick={enterMinimal}><Icon name="minimal" size={15} /> 简约</button>
       </div>
     </header>
 
@@ -637,197 +757,263 @@
         <button class="primary" onclick={() => location.reload()}>重试</button>
       </div>
     {:else}
-      {#if ttsHint}
-        <p class="hint">{ttsHint}</p>
+      {#if ttsLoad}
+        <div class="load-bar">
+          <p>{ttsLoad.label}{ttsLoad.pct !== null ? ` · ${ttsLoad.pct}%` : ""}</p>
+          <div class="bar"><span style="width: {ttsLoad.pct ?? 8}%"></span></div>
+        </div>
+      {/if}
+      {#if ttsFallback}
+        <p class="hint">当前为系统语音（内置音源加载失败或尚未下载完成）；可在字体面板里重选音色。</p>
       {/if}
 
-      <!-- 流动阅读区：焦点行居中偏上，上下各两行渐隐 -->
+      <!-- 流动阅读区：焦点行居中偏上，上下各两行渐隐；焦点逐字滑动 -->
       <div
         class="viewport {orientation}"
         bind:this={viewportEl}
         style="--read-size: {fontSize}px; --read-font: {FONT_CSS[fontKey]}"
       >
         {#each visible as { line, offset }}
-          <p
-            class="flow-line"
-            class:focus={offset === 0}
-            class:heading={line.isHeading}
-            class:dim={offset !== 0}
-          >
-            {line.text}
-          </p>
+          {#if offset === 0}
+            <p class="flow-line focus" class:heading={line.isHeading}>
+              {#each focusUnits as u, i}
+                <span
+                  class:u-read={i < focusUnitClamped}
+                  class:u-focus={i === focusUnitClamped}
+                >{u}</span>
+              {/each}
+            </p>
+          {:else}
+            <p class="flow-line dim" class:heading={line.isHeading}>{line.text}</p>
+          {/if}
         {/each}
         {#if !focusLine}
           <p class="muted">已读完本章内容。</p>
         {/if}
+        <!-- v3 §2：焦点行附近的极小字号段位标注（替代右下角专注浮块） -->
+        <div class="focus-meta">
+          <Icon name="focus" size={13} />
+          <span>第 {chapterParaPos.pos} / {chapterParaPos.total} 段</span>
+          <span class="focus-bar"><span style="width: {progressPct}%"></span></span>
+          <span>{progressPct}%</span>
+        </div>
       </div>
 
       <div class="progress muted">
-        <button class="step" onclick={() => step(-1)} aria-label="上一行">‹</button>
+        <button class="step" onclick={() => step(-1)} aria-label="上一行"><Icon name="chevron-left" size={18} /></button>
         {#if currentChapter}
           {currentChapter.title} · 第 {index + 1} / {totalLines} 行 · {progressPct}%
         {:else}
           第 {index + 1} / {totalLines} 行 · {progressPct}%
         {/if}
-        <button class="step" onclick={() => step(1)} aria-label="下一行">›</button>
+        <button class="step" onclick={() => step(1)} aria-label="下一行"><Icon name="chevron-right" size={18} /></button>
       </div>
 
-      <!-- 控制条：Bento 卡片（v2 §2：≤5 组控件） -->
-      <section class="bento controls">
-        <div class="row play-row">
-          <button
-            class="play-main"
-            onclick={() => setPlaying(!playing)}
-            aria-label={playing ? "暂停" : "开始浮现"}
-          >
-            {playing ? "❚❚" : "▶"}
-          </button>
-          <label class="ctl grow">
-            倍速 {speed.toFixed(1)}× · 约 {wpmAtSpeed(DEFAULT_WPM, speed)} 字/分钟
-            <input
-              type="range"
-              min="0.5"
-              max="3"
-              step="0.1"
-              bind:value={speed}
-              onchange={() => {
-                if (playing) scheduleNext();
-                void saveProgress();
-              }}
-              aria-label="倍速"
-            />
-          </label>
-        </div>
-
-        <div class="amb-block">
-          <div class="chips" role="group" aria-label="氛围音">
-            {#each AMBIENCE_DEFS as d}
-              <button
-                class="chip"
-                class:on={amb.isActive(d.id)}
-                onclick={() => toggleAmb(d.id)}
-                title={d.hint}
-              >
-                <span class="dot" class:lit={amb.isActive(d.id)}></span>{d.label}
-              </button>
-            {/each}
-            <button class="chip" onclick={toggleMuteAll}>
-              {ambMuted ? "取消静音" : "全部静音"}
+      <!-- 控制条：展开态为 Bento 卡片；点其他区域后归位为一行最小控制条 -->
+      {#if dockOpen}
+        <section class="bento controls dock-anim">
+          <div class="row play-row">
+            <button
+              class="play-main"
+              onclick={() => setPlaying(!playing)}
+              aria-label={playing ? "暂停" : "开始浮现"}
+            >
+              {#if playing}<Icon name="pause" size={20} />{:else}<Icon name="play" size={20} />{/if}
             </button>
+            <label class="ctl grow">
+              倍速 {speed.toFixed(1)}× · 约 {wpmAtSpeed(DEFAULT_WPM, speed)} 字/分钟
+              <input
+                type="range"
+                min="0.5"
+                max="3"
+                step="0.1"
+                bind:value={speed}
+                onchange={() => {
+                  if (playing) restartLoop();
+                  void saveProgress();
+                }}
+                aria-label="倍速"
+              />
+            </label>
           </div>
-          {#if Object.keys(ambActive).length > 0}
-            <div class="vol-rows">
-              {#each Object.entries(ambActive) as [id, vol]}
-                <label class="vol-row">
-                  {AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id}
-                  <input
-                    type="range"
-                    min="0"
-                    max="0.5"
-                    step="0.05"
-                    value={vol}
-                    oninput={(e) => setAmbVol(id as AmbienceId, +e.currentTarget.value)}
-                    aria-label="{AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id}音量"
-                  />
-                </label>
-              {/each}
-            </div>
-          {/if}
-        </div>
 
-        <div class="row">
-          <button
-            class="capsule"
-            class:on={ttsOn}
-            onclick={toggleTts}
-            disabled={!tts.supported}
-          >
-            朗读 {ttsOn ? "· 开" : "· 关"}
-          </button>
-          <div class="font-cell">
-            <button class="capsule" onclick={() => (fontPanelOpen = !fontPanelOpen)}>
-              字体 · {FONT_LABEL[fontKey] ?? "宋体"}
-            </button>
-            {#if fontPanelOpen}
-              <div
-                class="backdrop"
-                onclick={() => (fontPanelOpen = false)}
-                aria-hidden="true"
-              ></div>
-              <div class="font-pop">
-                <div class="font-grid">
-                  {#each FONTS as f}
-                    <button
-                      class="capsule"
-                      class:on={fontKey === f.key}
-                      onclick={() => {
-                        fontKey = f.key;
-                        try {
-                          localStorage.setItem(FONT_PREF_KEY, f.key);
-                        } catch {
-                          /* 忽略 */
-                        }
-                        rewrap();
-                        fontPanelOpen = false;
-                      }}
-                    >
-                      {f.label}
-                    </button>
-                  {/each}
-                </div>
-                <label class="ctl">
-                  字号 {fontSize}px
-                  <input
-                    type="range"
-                    min="18"
-                    max="30"
-                    step="1"
-                    bind:value={fontSize}
-                    onchange={rewrap}
-                    aria-label="字号"
-                  />
-                </label>
-                <div class="lang-row">
-                  <span class="muted">朗读语言</span>
-                  {#each [["auto", "自动"], ["zh", "中文"], ["en", "英文"]] as [key, label]}
-                    <button
-                      class="capsule sm"
-                      class:on={ttsLangPref === key}
-                      onclick={() => setTtsLang(key as "auto" | "zh" | "en")}
-                    >
-                      {label}
-                    </button>
-                  {/each}
-                </div>
+          <div class="amb-block">
+            <div class="chips" role="group" aria-label="氛围音">
+              {#each AMBIENCE_DEFS as d}
+                <button
+                  class="chip"
+                  class:on={amb.isActive(d.id)}
+                  onclick={() => toggleAmb(d.id)}
+                  title={d.hint}
+                >
+                  <Icon name={AMB_ICON[d.id]} size={15} />{d.label}
+                </button>
+              {/each}
+              <button class="chip" onclick={toggleMuteAll}>
+                <Icon name="mute" size={15} />{ambMuted ? "取消静音" : "全部静音"}
+              </button>
+            </div>
+            {#if Object.keys(ambActive).length > 0}
+              <div class="vol-rows">
+                {#each Object.entries(ambActive) as [id, vol]}
+                  <label class="vol-row">
+                    {AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id}
+                    <input
+                      type="range"
+                      min="0"
+                      max="0.5"
+                      step="0.05"
+                      value={vol}
+                      oninput={(e) => setAmbVol(id as AmbienceId, +e.currentTarget.value)}
+                      aria-label="{AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id}音量"
+                    />
+                  </label>
+                {/each}
               </div>
             {/if}
           </div>
-        </div>
-      </section>
-    {/if}
 
-    <!-- 专注浮块：朗读模式时显示，可拖动 -->
-    {#if ttsOn && playing && floatPlaced && !loading && !error}
-      <div
-        class="float-card"
-        style="left: {floatPos.x}px; top: {floatPos.y}px;"
-        onpointerdown={onFloatPointerDown}
-        role="group"
-        aria-label="专注浮块：显示当前朗读位置，可拖动"
-      >
-        <div class="float-title">{currentChapter?.title ?? bookTitle}</div>
-        <div class="float-sub">
-          第 {chapterParaPos.pos} / {chapterParaPos.total} 段 · {progressPct}%
-        </div>
-        <div class="float-bar"><span style="width: {progressPct}%"></span></div>
-        <button
-          class="capsule sm float-btn"
-          onclick={() => setPlaying(false)}
-          aria-label="暂停朗读"
-        >
-          ❚❚ 暂停
-        </button>
-      </div>
+          <div class="row">
+            <button
+              class="capsule"
+              class:on={ttsOn}
+              onclick={toggleTts}
+            >
+              <Icon name="tts" size={16} /> 朗读 {ttsOn ? "· 开" : "· 关"}
+            </button>
+            <div class="font-cell">
+              <button class="capsule" onclick={() => (fontPanelOpen = !fontPanelOpen)}>
+                <Icon name="font" size={16} /> 字体 · {FONT_LABEL[fontKey] ?? "宋体"}
+              </button>
+              {#if fontPanelOpen}
+                <div
+                  class="backdrop"
+                  onclick={() => (fontPanelOpen = false)}
+                  aria-hidden="true"
+                ></div>
+                <div class="font-pop">
+                  <div class="font-grid">
+                    {#each FONTS as f}
+                      <button
+                        class="capsule"
+                        class:on={fontKey === f.key}
+                        onclick={() => {
+                          fontKey = f.key;
+                          try {
+                            localStorage.setItem(FONT_PREF_KEY, f.key);
+                          } catch {
+                            /* 忽略 */
+                          }
+                          rewrap();
+                          fontPanelOpen = false;
+                        }}
+                      >
+                        {f.label}
+                      </button>
+                    {/each}
+                  </div>
+                  <label class="ctl">
+                    字号 {fontSize}px
+                    <input
+                      type="range"
+                      min="18"
+                      max="30"
+                      step="1"
+                      bind:value={fontSize}
+                      onchange={rewrap}
+                      aria-label="字号"
+                    />
+                  </label>
+                  <div class="lang-row">
+                    <span class="muted">朗读语言</span>
+                    {#each [["auto", "自动"], ["zh", "中文"], ["en", "英文"]] as [key, label]}
+                      <button
+                        class="capsule sm"
+                        class:on={ttsLangPref === key}
+                        onclick={() => setTtsLang(key as "auto" | "zh" | "en")}
+                      >
+                        {label}
+                      </button>
+                    {/each}
+                  </div>
+                  <div class="voice-sec">
+                    <p class="sec-title">朗读音色（内置开源）</p>
+                    <div class="lang-row">
+                      <span class="muted">中文</span>
+                      {#each VOICE_OPTIONS.filter((v) => v.lang === "zh") as v}
+                        <button
+                          class="capsule sm"
+                          class:on={ttsVoiceZh === v.id}
+                          onclick={() => setVoice("zh", v.id)}
+                        >
+                          {v.label}
+                        </button>
+                      {/each}
+                      <button
+                        class="capsule sm"
+                        class:on={ttsVoiceZh === "system"}
+                        onclick={() => setVoice("zh", "system")}
+                      >
+                        系统语音
+                      </button>
+                    </div>
+                    <div class="lang-row">
+                      <span class="muted">英文</span>
+                      {#each VOICE_OPTIONS.filter((v) => v.lang === "en") as v}
+                        <button
+                          class="capsule sm"
+                          class:on={ttsVoiceEn === v.id}
+                          onclick={() => setVoice("en", v.id)}
+                        >
+                          {v.label}
+                        </button>
+                      {/each}
+                      <button
+                        class="capsule sm"
+                        class:on={ttsVoiceEn === "system"}
+                        onclick={() => setVoice("en", "system")}
+                      >
+                        系统语音
+                      </button>
+                    </div>
+                    <p class="about-note">
+                      音源：英文 Kokoro-82M（Apache 2.0）· 中文 Piper 华妍 / 英文 Lessac（MIT）。
+                      首次下载后离线可用；普通话音质弱于英语。
+                    </p>
+                  </div>
+                </div>
+              {/if}
+            </div>
+          </div>
+        </section>
+      {:else}
+        <!-- 收起态：只留一行最小控制条 -->
+        <section class="bento dock dock-anim">
+          <button
+            class="play-mini"
+            onclick={() => setPlaying(!playing)}
+            aria-label={playing ? "暂停" : "开始浮现"}
+          >
+            {#if playing}<Icon name="pause" size={17} />{:else}<Icon name="play" size={17} />{/if}
+          </button>
+          <span class="dock-speed">{speed.toFixed(1)}× · {progressPct}%</span>
+          <button
+            class="capsule sm"
+            class:on={ttsOn}
+            onclick={toggleTts}
+            aria-label="朗读开关"
+          >
+            <Icon name="tts" size={15} />
+          </button>
+          <button
+            class="dock-expand"
+            onclick={() => (dockOpen = true)}
+            aria-label="展开控制条"
+          >
+            <Icon name="chevron-up" size={18} />
+          </button>
+        </section>
+      {/if}
     {/if}
 
     <!-- 目录 / 回顾抽屉 -->
@@ -843,7 +1029,7 @@
               回顾节点（{nodeCount}）
             </button>
           </div>
-          <button class="capsule sm" onclick={() => (drawerOpen = false)}>关闭</button>
+          <button class="capsule sm" onclick={() => (drawerOpen = false)}><Icon name="x" size={14} /> 关闭</button>
         </div>
         {#if drawerTab === "chapters"}
           <ul class="chapter-list">
@@ -880,7 +1066,7 @@
                       drawerOpen = false;
                     }}
                   >
-                    <span class="node-kind">{n.kind === "table" ? "表" : "图"}</span>
+                    <span class="node-kind"><Icon name={n.kind === "table" ? "table" : "image"} size={13} /></span>
                     <span class="node-text">
                       <span class="node-title">{nodeNames[n.id] ?? n.title}</span>
                       <span class="muted node-summary">{n.summary}</span>
@@ -908,14 +1094,14 @@
                         onclick={() => (renamingNode = n.id)}
                         aria-label="改名"
                       >
-                        ✎
+                        <Icon name="edit" size={14} />
                       </button>
                       <button
                         class="mini-op"
                         onclick={() => (nodeDeleted = [...nodeDeleted, n.id])}
                         aria-label="删除节点"
                       >
-                        ×
+                        <Icon name="x" size={14} />
                       </button>
                     {/if}
                   </span>
@@ -969,6 +1155,9 @@
     background: none;
     padding: 4px 8px;
     color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
   }
 
   .muted {
@@ -983,6 +1172,34 @@
     padding: 10px 14px;
     font-size: 14px;
     margin: 0 0 12px;
+  }
+
+  /* 模型下载进度条 */
+  .load-bar {
+    background: var(--surface-1);
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--text-2);
+  }
+
+  .load-bar p {
+    margin: 0 0 8px;
+  }
+
+  .load-bar .bar {
+    height: 4px;
+    background: var(--surface-3);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  .load-bar .bar span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.3s ease;
   }
 
   /* 顶部轻量 toast：不遮挡操作区，1.5 秒消失 */
@@ -1067,6 +1284,45 @@
     font-weight: 700;
   }
 
+  /* v3 §2：逐字焦点——当前字橙底，已读淡色 */
+  .flow-line .u-read {
+    opacity: 0.45;
+  }
+
+  .flow-line .u-focus {
+    background: var(--accent);
+    color: #fff;
+    border-radius: 4px;
+    padding: 0 2px;
+    margin: 0 -2px;
+  }
+
+  /* v3 §2：焦点行附近的极小字号段位标注（替代右下角专注浮块） */
+  .focus-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 18px;
+    font-size: 12px;
+    color: var(--text-3);
+    font-family: var(--font-ui, system-ui, sans-serif);
+  }
+
+  .focus-bar {
+    flex: 1;
+    height: 2px;
+    background: var(--surface-3);
+    border-radius: 1px;
+    overflow: hidden;
+  }
+
+  .focus-bar span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.3s ease;
+  }
+
   @keyframes rise {
     from {
       opacity: 0;
@@ -1092,9 +1348,11 @@
     width: 28px;
     height: 28px;
     padding: 0;
-    font-size: 16px;
     line-height: 1;
     color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .controls {
@@ -1102,6 +1360,63 @@
     flex-direction: column;
     gap: 12px;
     margin-top: 8px;
+  }
+
+  /* v3 §3：底部栏展开/收起的轻微滑动过渡（200ms 内） */
+  .dock-anim {
+    animation: dock-in 0.2s ease;
+  }
+
+  @keyframes dock-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* 收起态：只留一行最小控制条 */
+  .dock {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 8px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .play-mini {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #fff;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .dock-speed {
+    flex: 1;
+    font-size: 14px;
+    color: var(--text-2);
+  }
+
+  .dock-expand {
+    background: var(--surface-2);
+    border-radius: 50%;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-2);
   }
 
   .row {
@@ -1123,7 +1438,6 @@
     border-radius: 50%;
     background: var(--accent);
     color: #fff;
-    font-size: 18px;
     padding: 0;
     display: flex;
     align-items: center;
@@ -1216,17 +1530,6 @@
     color: var(--accent-text);
   }
 
-  .chip .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--text-3);
-  }
-
-  .chip .dot.lit {
-    background: var(--accent);
-  }
-
   .vol-rows {
     display: flex;
     flex-direction: column;
@@ -1258,6 +1561,8 @@
     left: 0;
     z-index: 95;
     width: 264px;
+    max-height: min(70vh, 560px);
+    overflow-y: auto;
     background: #fff;
     border-radius: var(--radius-md);
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
@@ -1277,63 +1582,33 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .voice-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-top: 1px solid var(--surface-2);
+    padding-top: 12px;
+  }
+
+  .sec-title {
+    font-size: 13px;
+    font-weight: 700;
+    margin: 0;
+  }
+
+  .about-note {
+    font-size: 12px;
+    color: var(--text-3);
+    line-height: 1.6;
+    margin: 0;
   }
 
   .status {
     text-align: center;
     padding: 32px;
-  }
-
-  /* 专注浮块 */
-  .float-card {
-    position: fixed;
-    z-index: 70;
-    width: 224px;
-    background: rgba(255, 255, 255, 0.94);
-    border-radius: var(--radius-md);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    cursor: grab;
-    touch-action: none;
-    user-select: none;
-  }
-
-  .float-card:active {
-    cursor: grabbing;
-  }
-
-  .float-title {
-    font-size: 14px;
-    font-weight: 700;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .float-sub {
-    font-size: 12px;
-    color: var(--text-2);
-  }
-
-  .float-bar {
-    height: 3px;
-    background: var(--surface-3);
-    border-radius: 2px;
-    overflow: hidden;
-  }
-
-  .float-bar span {
-    display: block;
-    height: 100%;
-    background: var(--accent);
-    transition: width 0.3s ease;
-  }
-
-  .float-btn {
-    align-self: flex-start;
   }
 
   /* 目录 / 回顾抽屉 */
@@ -1459,7 +1734,6 @@
     border-radius: 6px;
     background: var(--accent-soft);
     color: var(--accent-text);
-    font-size: 12px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1495,7 +1769,9 @@
     background: none;
     padding: 4px 6px;
     color: var(--text-3);
-    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .rename-input {
@@ -1508,7 +1784,7 @@
     background: #fff;
   }
 
-  /* 简约模式 */
+  /* 简约模式：严格单行传送带 */
   .minimal-view {
     flex: 1;
     display: flex;
@@ -1517,21 +1793,36 @@
     justify-content: center;
     gap: 24px;
     min-height: 80vh;
-    touch-action: none;
-    user-select: none;
-    cursor: pointer;
     padding: 0 12px;
   }
 
-  .ticker {
+  /* 横屏：行占满宽度、字号自适应放大、上下居中 */
+  .minimal-view.landscape {
+    min-height: 86vh;
+    padding: 0 28px;
+  }
+
+  .min-line {
     width: 100%;
-    max-width: 720px;
-    white-space: nowrap;
     overflow: hidden;
+    white-space: nowrap;
     font-family: var(--read-font);
     font-size: var(--read-size);
     line-height: 1.8;
-    text-align: center;
+    text-align: left;
+    touch-action: none;
+    user-select: none;
+    cursor: pointer;
+  }
+
+  .min-strip {
+    display: inline-block;
+    white-space: nowrap;
+    will-change: transform;
+  }
+
+  .min-strip span {
+    display: inline-block;
   }
 
   .tk-before {
@@ -1539,12 +1830,12 @@
   }
 
   .tk-focus {
-    color: var(--accent-text);
+    color: #fff;
+    background: var(--accent);
+    border-radius: 4px;
+    padding: 0 2px;
+    margin: 0 -2px;
     font-weight: 700;
-  }
-
-  .tk-after {
-    color: var(--text-2);
   }
 
   .min-hint {
@@ -1561,7 +1852,6 @@
     border: 1px solid var(--surface-3);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
     color: var(--accent);
-    font-size: 10px;
     padding: 0;
     display: flex;
     align-items: center;

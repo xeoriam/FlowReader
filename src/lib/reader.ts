@@ -79,6 +79,44 @@ export function nextReadable(lines: ReaderLine[], from: number): number {
   return -1;
 }
 
+// ---------- 专注模式（v3 §2）：逐字/逐词焦点单元 ----------
+
+/** 把一行文字切成焦点单元：中文单字、英文单词（标点附在前一单元，空白不占单元）。 */
+export function splitFocusUnits(text: string): string[] {
+  const units: string[] = [];
+  let word = "";
+  const flush = () => {
+    if (word) {
+      units.push(word);
+      word = "";
+    }
+  };
+  for (const ch of text) {
+    if (/[\u4e00-\u9fff\u3400-\u4dbf]/.test(ch)) {
+      flush();
+      units.push(ch);
+    } else if (/[A-Za-z0-9]/.test(ch)) {
+      word += ch;
+    } else if (/\s/.test(ch)) {
+      flush();
+    } else {
+      // 标点：跟在当前词后；无词时附在上一单元；都没有则自成单元。
+      if (word) word += ch;
+      else if (units.length > 0) units[units.length - 1] += ch;
+      else units.push(ch);
+    }
+  }
+  flush();
+  return units.filter((u) => u.length > 0);
+}
+
+/** 某单元的停留毫秒：单元内各字停留之和（沿用节拍器规则）。 */
+export function unitDelayMs(unit: string, wpm: number, speed: number): number {
+  let total = 0;
+  for (const ch of unit) total += charDelayMs(ch, wpm, speed);
+  return Math.max(30, total);
+}
+
 // ---------- 简约模式：整章文字连续流动（不按段落分页） ----------
 
 /** 连续字符流：整章文字拼成一条带子，每个字符记所属段落下标。 */
