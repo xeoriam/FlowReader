@@ -54,7 +54,9 @@ jobs:
         run: npm ci
 
       - name: Build Android debug APK
-        run: npm run tauri android build -- --debug
+        # 必须加 --apk：默认产 AAB，AGP 9.x 的 debug bundle 签名会报
+        # "Self-suppression not permitted"（signUniversalDebugBundle）而失败。
+        run: npm run tauri android build -- --debug --apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
