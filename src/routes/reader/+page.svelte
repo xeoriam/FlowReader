@@ -25,6 +25,7 @@
   import { VOICE_OPTIONS, VoiceTts, type LoadProgress, type TtsDiagnostics, type TtsLang } from "$lib/tts";
   import { applyNightTheme, getNightAuto, resolveNight, setNightAuto, setNightManual } from "$lib/night";
   import Icon from "$lib/Icon.svelte";
+  import { ambHint, ambLabel, diagText, dict, fontLabel, lang, setLang, t } from "$lib/i18n";
   import Slider from "$lib/Slider.svelte";
   import type { IconName } from "$lib/icons";
   import type {
@@ -39,16 +40,13 @@
 
   // ---------- 字体选项（v2 §2.2：收进一个按钮格子，功能不减） ----------
   const FONTS = [
-    { key: "song", label: "宋体", family: '"Noto Serif SC", "Songti SC", serif' },
-    { key: "hei", label: "黑体", family: '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif' },
-    { key: "kai", label: "楷体", family: '"Kaiti SC", "KaiTi", "STKaiti", serif' },
-    { key: "yuan", label: "圆体", family: '"Yuanti SC", "YouYuan", "Noto Sans SC", sans-serif' },
+    { key: "song", family: '"Noto Serif SC", "Songti SC", serif' },
+    { key: "hei", family: '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif' },
+    { key: "kai", family: '"Kaiti SC", "KaiTi", "STKaiti", serif' },
+    { key: "yuan", family: '"Yuanti SC", "YouYuan", "Noto Sans SC", sans-serif' },
   ];
   const FONT_CSS: Record<string, string> = Object.fromEntries(
     FONTS.map((f) => [f.key, f.family]),
-  );
-  const FONT_LABEL: Record<string, string> = Object.fromEntries(
-    FONTS.map((f) => [f.key, f.label]),
   );
   const FONT_PREF_KEY = "flowreader-font";
   const VOICE_ZH_KEY = "flowreader-voice-zh";
@@ -316,13 +314,13 @@
   );
 
   // 睡眠定时剩余显示（v4.2 §3）。
-  const sleepLeftText = $derived.by(() => {
+  function sleepLeftText(): string {
     if (!sleepTimer) return "";
-    if (sleepTimer.kind === "chapter") return "读完本章停";
+    if (sleepTimer.kind === "chapter") return t().sleepChapter;
     const s = sleepLeftSecs;
-    if (s >= 60) return `剩余 ${Math.ceil(s / 60)} 分钟`;
-    return `剩余 00:${String(s).padStart(2, "0")}`;
-  });
+    if (s >= 60) return t().sleepLeftMin(Math.ceil(s / 60));
+    return t().sleepLeftSec(String(s).padStart(2, "0"));
+  }
 
   // 简约模式：单行传送带的字符窗口（焦点前后各一段，避免整章几万个 span）。
   const minFontSize = $derived(fontSize + (orientation === "landscape" ? 10 : 4));
@@ -531,7 +529,7 @@
     const next = idx >= 0 ? chapters2[idx + 1] : undefined;
     if (!next) {
       // 最后一章：本书读完（文末静态卡片会显示）。
-      showToast("本书已读完");
+      showToast(t().bookFinished);
       return;
     }
     nextOffer = { chapter: next, secsLeft: autoNext ? 3 : null };
@@ -649,14 +647,14 @@
       const next = { ...ambActive };
       delete next[id];
       ambActive = next;
-      showToast(`${label}已关闭`);
+      showToast(t().ambClosed(label));
     } else {
       const ok = await amb.toggle(id);
       if (ok) {
         ambActive = { ...ambActive, [id]: amb.volumeOf(id) };
-        showToast(`${label}已打开`);
+        showToast(t().ambOpened(label));
       } else {
-        showToast(`${label}启动失败：录音加载不到，请检查网络后重试`);
+        showToast(t().ambFailed(label));
       }
     }
     void saveProgress();
@@ -671,7 +669,7 @@
   function toggleMuteAll() {
     ambMuted = !ambMuted;
     amb.setMuted(ambMuted);
-    showToast(ambMuted ? "氛围音已全部静音" : "氛围音已恢复");
+    showToast(ambMuted ? t().ambMuted : t().ambUnmuted);
     void saveProgress();
   }
 
@@ -686,17 +684,17 @@
   async function trialVoice(id: string) {
     if (trialBusy) return;
     trialBusy = id;
-    showToast("正在试听…");
+    showToast(t().trialBusy);
     const res = await voice.trial(id);
     trialBusy = null;
     if (res.ok) {
       showToast(
         res.engine === "system"
-          ? "试听出声（系统语音）"
-          : `试听出声（${res.engine === "kokoro" ? "Kokoro" : "Piper"}）`,
+          ? t().trialOkSystem
+          : t().trialOkEngine(res.engine === "kokoro" ? "Kokoro" : "Piper"),
       );
     } else {
-      showToast(`试听失败：${res.reason ?? "未知原因"}，请看诊断行`);
+      showToast(t().trialFailed(diagText(res.reason ?? t().unknownReason)));
     }
   }
 
@@ -738,14 +736,14 @@
     if (!nodeDeleted.includes(id)) {
       nodeDeleted = [...nodeDeleted, id];
       void saveProgress();
-      showToast("节点已删除，可在下方恢复");
+      showToast(t().nodeDeleted);
     }
   }
 
   function restoreNode(id: string) {
     nodeDeleted = nodeDeleted.filter((x) => x !== id);
     void saveProgress();
-    showToast("节点已恢复");
+    showToast(t().nodeRestored);
   }
 
   /** 导出节点与书签为 JSON 文件（换设备导入用；v4.3 §1：书签与节点同一份）。 */
@@ -787,8 +785,8 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(
       bookmarks.length > 0
-        ? `已导出 ${nodeCount} 个节点 + ${bookmarks.length} 个书签`
-        : "节点已导出为 JSON",
+        ? t().exportNodes(nodeCount, bookmarks.length)
+        : t().exportNodesOnly,
     );
   }
 
@@ -798,7 +796,7 @@
       const data = JSON.parse(await file.text());
       const arr = Array.isArray(data?.nodes) ? data.nodes : null;
       if (!arr) {
-        showToast("导入失败：文件格式不对");
+        showToast(t().importBadFormat);
         return;
       }
       let applied = 0;
@@ -861,11 +859,9 @@
         bookmarks = next;
       }
       void saveProgress();
-      showToast(
-        `已导入 ${applied} 个节点${bmApplied ? ` + ${bmApplied} 个书签` : ""}${skipped + bmSkipped ? `，${skipped + bmSkipped} 个不在本书中已跳过` : ""}`,
-      );
+      showToast(t().importDone(applied, bmApplied, skipped + bmSkipped));
     } catch {
-      showToast("导入失败：文件解析出错");
+      showToast(t().importParseFail);
     }
   }
 
@@ -892,21 +888,21 @@
     sleepLeftSecs = minutes * 60;
     timerPopOpen = false;
     ensureSleepTick();
-    showToast(`已设置 ${minutes} 分钟后停止`);
+    showToast(t().sleepSet(minutes));
   }
 
   function startChapterTimer() {
     sleepTimer = { kind: "chapter" };
     timerPopOpen = false;
     ensureSleepTick();
-    showToast("读完本章后停止");
+    showToast(t().sleepChapterSet);
   }
 
   function cancelSleepTimer() {
     sleepTimer = null;
     sleepLeftSecs = 0;
     timerPopOpen = false;
-    showToast("已取消定时");
+    showToast(t().sleepCancelled);
   }
 
   /** 定时到点：朗读停、流动停、氛围音淡出停止，进度已保存。 */
@@ -917,7 +913,7 @@
     if (minimal) setMinPlaying(false);
     else setPlaying(false);
     amb.fadeOutStop(1500);
-    showToast("已定时停止，明天继续");
+    showToast(t().sleepFired);
     void saveProgress();
   }
 
@@ -925,17 +921,13 @@
   function toggleNight() {
     night = setNightManual(!night);
     nightAuto = getNightAuto();
-    showToast(night ? "夜间模式已开" : "夜间模式已关");
+    showToast(night ? t().nightOn : t().nightOff);
   }
 
   function toggleNightAuto() {
     nightAuto = !nightAuto;
     night = setNightAuto(nightAuto);
-    showToast(
-      nightAuto
-        ? "已开启按时间自动切换（22:00–07:00）"
-        : "已关闭自动切换",
-    );
+    showToast(nightAuto ? t().nightAutoOn : t().nightAutoOff);
   }
 
   // ---------- v4.3 §1：抽屉打开（带 tab 与章节筛选）；书签 ----------
@@ -949,7 +941,7 @@
     const line = lines[index];
     if (!line) return;
     if (bookmarks.some((b) => b.line_index === index)) {
-      showToast("这里已有书签");
+      showToast(t().bookmarkExists);
       return;
     }
     bookmarks = [
@@ -963,7 +955,7 @@
       ...bookmarks,
     ];
     void saveProgress();
-    showToast(`书签已加（第 ${line.paraIndex + 1} 段）`);
+    showToast(t().bookmarkAdded(line.paraIndex + 1));
   }
 
   function renameBookmark(id: string, note: string) {
@@ -974,14 +966,14 @@
   function deleteBookmark(id: string) {
     bookmarks = bookmarks.filter((b) => b.id !== id);
     void saveProgress();
-    showToast("书签已删除");
+    showToast(t().bookmarkDeleted);
   }
 
   function jumpToBookmark(b: Bookmark) {
     if (bmJustSwiped) return;
     drawerOpen = false;
     jumpToPara(b.para_index);
-    showToast(`回到第 ${b.para_index + 1} 段`);
+    showToast(t().bookmarkJump(b.para_index + 1));
   }
 
   /** 书签左滑：露出删除按钮（滑到 -72px 停住，点“删除”才删）。 */
@@ -1014,7 +1006,7 @@
     } catch {
       /* 忽略 */
     }
-    showToast(autoNext ? "读完自动进下一章已开" : "读完自动进下一章已关");
+    showToast(autoNext ? t().autoNextOn : t().autoNextOff);
   }
 
   function setOrbHidden(v: boolean) {
@@ -1025,7 +1017,7 @@
       /* 忽略 */
     }
     if (v) orbMenuOpen = false;
-    showToast(v ? "悬浮球已隐藏，边缘轻扫或控制条按钮可唤回" : "悬浮球已显示");
+    showToast(v ? t().orbHidden : t().orbShown);
   }
 
   // ---------- 简约模式（v2 §4 + v3 §4：严格单行传送带，横竖屏都适配）
@@ -1180,7 +1172,7 @@
     }
     if (minimal && minPlaying && token === minTtsToken) {
       setMinPlaying(false);
-      showToast("本章读完");
+      showToast(t().chapterDoneMinimal);
     }
   }
 
@@ -1498,7 +1490,7 @@
       }
       loading = false;
     } catch (e) {
-      error = `文档加载失败：${e instanceof Error ? e.message : String(e)}`;
+      error = t().docLoadFail(e instanceof Error ? e.message : String(e));
       loading = false;
     }
     // 悬浮球默认位置（右下角）。
@@ -1550,7 +1542,7 @@
         onpointerdown={onTickerPointerDown}
         role="button"
         tabindex="0"
-        aria-label="简约阅读：点按暂停或继续，横滑快进"
+        aria-label={$dict.minAria}
       >
         <div
           class="min-strip"
@@ -1569,7 +1561,7 @@
           {/each}
         </div>
       </div>
-      <p class="min-hint muted">{minPlaying ? "流动中 · 点按暂停 · 横滑快进" : "已暂停 · 点按继续"}</p>
+      <p class="min-hint muted">{minPlaying ? $dict.minHintPlaying : $dict.minHintPaused}</p>
     </div>
     {#if orbPlaced && !orbHidden}
       <button
@@ -1579,7 +1571,7 @@
         class:faded={orbNearFocus && !orbMenuOpen}
         style="left: {orbPos.x}px; top: {orbPos.y}px; transform: translateX({orbShift}px);"
         onpointerdown={onOrbPointerDown}
-        aria-label="简约模式菜单（按住可拖动）"
+        aria-label={$dict.orbAria}
       >
         <Icon name="orb" size={20} />
       </button>
@@ -1589,76 +1581,76 @@
           style={orbMenuStyle}
         >
           <button class="capsule" onclick={() => setMinPlaying(!minPlaying)}>
-            {minPlaying ? "暂停" : "继续"}
+            {minPlaying ? $dict.pause : $dict.resume}
           </button>
           <button class="capsule" class:on={ttsOn} onclick={toggleTtsMinimal}>
-            <Icon name="tts" size={15} /> 朗读 {ttsOn ? "· 开" : "· 关"}
+            <Icon name="tts" size={15} /> {$dict.readAloud} {$dict.onOff(ttsOn)}
           </button>
           <button class="capsule" class:on={night} onclick={toggleNight}>
-            <Icon name="night" size={15} /> 夜间 {night ? "· 开" : "· 关"}
+            <Icon name="night" size={15} /> {$dict.night} {$dict.onOff(night)}
           </button>
           {#if sleepTimer}
             <button class="capsule" onclick={() => { cancelSleepTimer(); orbMenuOpen = false; }}>
-              <Icon name="timer" size={15} /> 取消定时
+              <Icon name="timer" size={15} /> {$dict.cancelTimer}
             </button>
           {:else}
             <button class="capsule" onclick={() => { startSleepTimer(15); orbMenuOpen = false; }}>
-              <Icon name="timer" size={15} /> 定时 15 分钟
+              <Icon name="timer" size={15} /> {$dict.timerMin(15)}
             </button>
             <button class="capsule" onclick={() => { startSleepTimer(30); orbMenuOpen = false; }}>
-              <Icon name="timer" size={15} /> 定时 30 分钟
+              <Icon name="timer" size={15} /> {$dict.timerMin(30)}
             </button>
           {/if}
           <button class="capsule" onclick={() => { setOrbHidden(true); orbMenuOpen = false; }}>
-            <Icon name="x" size={15} /> 隐藏悬浮球
+            <Icon name="x" size={15} /> {$dict.hideOrb}
           </button>
-          <p class="orb-seg">第 {minParaPos.pos} / {minParaPos.total} 段</p>
+          <p class="orb-seg">{$dict.paraPos(minParaPos.pos, minParaPos.total)}</p>
           {#if sleepTimer}
-            <p class="orb-seg">{sleepLeftText}</p>
+            <p class="orb-seg">{sleepLeftText()}</p>
           {/if}
           <div class="orb-speed">
-            <button class="capsule" onclick={() => (speed = Math.max(0.5, +(speed - 0.1).toFixed(1)))} aria-label="减速">
+            <button class="capsule" onclick={() => (speed = Math.max(0.5, +(speed - 0.1).toFixed(1)))} aria-label={$dict.speedDown}>
               <Icon name="minus" size={14} />
             </button>
             <span>{speed.toFixed(1)}×</span>
-            <button class="capsule" onclick={() => (speed = Math.min(3, +(speed + 0.1).toFixed(1)))} aria-label="加速">
+            <button class="capsule" onclick={() => (speed = Math.min(3, +(speed + 0.1).toFixed(1)))} aria-label={$dict.speedUp}>
               <Icon name="plus" size={14} />
             </button>
           </div>
-          <button class="capsule" onclick={exitMinimal}>退出简约</button>
+          <button class="capsule" onclick={exitMinimal}>{$dict.exitMinimal}</button>
         </div>
       {/if}
     {/if}
     {#if orbHidden}
       <!-- v4.3 §4：悬浮球隐藏后，右边缘留一个小标签，点一下唤回。 -->
-      <button class="orb-tab" onclick={() => setOrbHidden(false)} aria-label="显示悬浮球">
+      <button class="orb-tab" onclick={() => setOrbHidden(false)} aria-label={$dict.showOrb}>
         <Icon name="chevron-left" size={16} />
       </button>
     {/if}
   {:else}
     <header class="topbar">
-      <button class="back" onclick={() => goto("/")}><Icon name="chevron-left" size={16} /> 书架</button>
+      <button class="back" onclick={() => goto("/")}><Icon name="chevron-left" size={16} /> {$dict.backShelf}</button>
       <div class="title">{bookTitle || "FlowReader"}</div>
       <div class="top-actions">
-        <button class="capsule sm" onclick={() => openDrawer("chapters")}><Icon name="book" size={15} /> 目录</button>
-        <button class="capsule sm" onclick={() => openDrawer("nodes")}><Icon name="bookmark" size={15} /> 节点</button>
-        <button class="capsule sm" class:on={sleepTimer !== null} onclick={() => (timerPopOpen = !timerPopOpen)}><Icon name="timer" size={15} /> 定时{sleepTimer ? ` · ${sleepLeftText}` : ""}</button>
-        <button class="capsule sm" class:on={night} onclick={toggleNight}><Icon name="night" size={15} /> 夜间</button>
-        <button class="capsule sm" onclick={enterMinimal}><Icon name="minimal" size={15} /> 简约</button>
+        <button class="capsule sm" onclick={() => openDrawer("chapters")}><Icon name="book" size={15} /> {$dict.toc}</button>
+        <button class="capsule sm" onclick={() => openDrawer("nodes")}><Icon name="bookmark" size={15} /> {$dict.nodes}</button>
+        <button class="capsule sm" class:on={sleepTimer !== null} onclick={() => (timerPopOpen = !timerPopOpen)}><Icon name="timer" size={15} /> {$dict.timer}{sleepTimer ? ` · ${sleepLeftText()}` : ""}</button>
+        <button class="capsule sm" class:on={night} onclick={toggleNight}><Icon name="night" size={15} /> {$dict.night}</button>
+        <button class="capsule sm" onclick={enterMinimal}><Icon name="minimal" size={15} /> {$dict.minimal}</button>
       </div>
     </header>
 
     {#if loading}
-      <div class="bento status">正在加载文档…</div>
+      <div class="bento status">{$dict.loadingDoc}</div>
     {:else if error}
       <div class="bento status">
         <p>{error}</p>
-        <button class="primary" onclick={() => location.reload()}>重试</button>
+        <button class="primary" onclick={() => location.reload()}> {$dict.retry}</button>
       </div>
     {:else}
       {#if ttsLoad}
         <div class="load-bar">
-          <p>{ttsLoad.label}{ttsLoad.pct !== null ? ` · ${ttsLoad.pct}%` : ""}</p>
+          <p>{diagText(ttsLoad.label, $lang)}{ttsLoad.pct !== null ? ` · ${ttsLoad.pct}%` : ""}</p>
           <div class="bar"><span style="width: {ttsLoad.pct ?? 8}%"></span></div>
         </div>
       {/if}
@@ -1666,12 +1658,12 @@
         <!-- v4 §2：音频诊断行——引擎 / 模型 / 音频上下文 / 最近错误，常驻 -->
         <div class="diag">
           <p>
-            朗读 · 引擎：{ttsDiag?.engine ?? "未开始"} ｜ 模型：{ttsDiag?.modelState ?? "未下载"} ｜ 音频：{ttsDiag?.audioState ?? "未创建"}
+            {$dict.diagRead} {diagText(ttsDiag?.engine ?? $dict.diagNotStarted, $lang)} {$dict.diagModel} {diagText(ttsDiag?.modelState ?? $dict.diagModelNotDownloaded, $lang)} {$dict.diagAudio} {diagText(ttsDiag?.audioState ?? $dict.diagAudioNotCreated, $lang)}
           </p>
           {#if ttsDiag?.lastError}
-            <p class="diag-err">{ttsDiag.lastError}</p>
+            <p class="diag-err">{diagText(ttsDiag.lastError, $lang)}</p>
           {/if}
-          <p class="muted">请确认手机媒体音量已打开、未静音。点音色旁的“试听”可立即验证有没有声。</p>
+          <p class="muted">{$dict.diagHint}</p>
         </div>
       {/if}
 
@@ -1696,12 +1688,12 @@
           {/if}
         {/each}
         {#if !focusLine}
-          <p class="muted">已读完本章内容。</p>
+          <p class="muted">{$dict.chapterDone}</p>
         {/if}
         <!-- v3 §2：焦点行附近的极小字号段位标注（替代右下角专注浮块） -->
         <div class="focus-meta">
           <Icon name="focus" size={13} />
-          <span>第 {chapterParaPos.pos} / {chapterParaPos.total} 段</span>
+          <span>{$dict.paraPos(chapterParaPos.pos, chapterParaPos.total)}</span>
           <span class="focus-bar"><span style="width: {progressPct}%"></span></span>
           <span>{progressPct}%</span>
         </div>
@@ -1710,44 +1702,44 @@
       <!-- v4.3 §2：读完一章——下一章卡片（3 秒后自动进，可取消） -->
       {#if nextOffer}
         <div class="bento next-card">
-          <p class="sec-title">下一章 · {nextOffer.chapter.title}</p>
+          <p class="sec-title">{$dict.nextChapter}{nextOffer.chapter.title}</p>
           {#if nextOffer.secsLeft !== null}
             <div class="count-bar"><span style="width: {(nextOffer.secsLeft / 3) * 100}%"></span></div>
-            <p class="muted">{nextOffer.secsLeft.toFixed(1)} 秒后自动进入</p>
+            <p class="muted">{$dict.autoEnterIn(nextOffer.secsLeft.toFixed(1))}</p>
           {:else}
-            <p class="muted">自动进章已关，点一下进入。</p>
+            <p class="muted">{$dict.autoNextOffNote}</p>
           {/if}
           <div class="row">
-            <button class="primary" onclick={enterNextChapter}>进入下一章</button>
-            <button class="capsule" onclick={cancelNextOffer}>留在本章</button>
+            <button class="primary" onclick={enterNextChapter}>{$dict.enterNext}</button>
+            <button class="capsule" onclick={cancelNextOffer}>{$dict.stayChapter}</button>
           </div>
         </div>
       {:else if isChapterEnd && currentChapter}
         <div class="bento chapter-end">
-          <p class="sec-title">本章小结 · {currentChapter.title}</p>
-          <p class="muted">本章 {chapterParaPos.total} 段已读完</p>
+          <p class="sec-title">{$dict.chapterSummary}{currentChapter.title}</p>
+          <p class="muted">{$dict.chapterDonePara(chapterParaPos.total)}</p>
           <div class="row">
             <button class="capsule" onclick={() => openDrawer("nodes", currentChapter!.title)}>
-              <Icon name="bookmark" size={15} /> 查看本章节点
+              <Icon name="bookmark" size={15} /> {$dict.viewChapterNodes}
             </button>
             {#if isBookEnd}
-              <button class="primary" onclick={() => jumpToPara(chapters2[0].start_para)}>回第一章</button>
-              <button class="capsule" onclick={() => goto("/")}>回书架</button>
+              <button class="primary" onclick={() => jumpToPara(chapters2[0].start_para)}>{$dict.backFirstChapter}</button>
+              <button class="capsule" onclick={() => goto("/")}>{$dict.backShelf2}</button>
             {:else if nextChapter}
-              <button class="primary" onclick={() => enterChapter(nextChapter!)}>下一章：{nextChapter.title}</button>
+              <button class="primary" onclick={() => enterChapter(nextChapter!)}>{$dict.nextChapterBtn(nextChapter.title)}</button>
             {/if}
           </div>
         </div>
       {/if}
 
       <div class="progress muted">
-        <button class="step" onclick={() => step(-1)} aria-label="上一行"><Icon name="chevron-left" size={18} /></button>
+        <button class="step" onclick={() => step(-1)} aria-label={$dict.prevLine}><Icon name="chevron-left" size={18} /></button>
         {#if currentChapter}
-          {currentChapter.title} · 第 {index + 1} / {totalLines} 行 · {progressPct}%
+          {currentChapter.title} · {$dict.progressLine(index + 1, totalLines, progressPct)}
         {:else}
-          第 {index + 1} / {totalLines} 行 · {progressPct}%
+          {$dict.progressLine(index + 1, totalLines, progressPct)}
         {/if}
-        <button class="step" onclick={() => step(1)} aria-label="下一行"><Icon name="chevron-right" size={18} /></button>
+        <button class="step" onclick={() => step(1)} aria-label={$dict.nextLine}><Icon name="chevron-right" size={18} /></button>
       </div>
 
       <!-- 控制条：展开态为 Bento 卡片；点其他区域后归位为一行最小控制条 -->
@@ -1757,19 +1749,19 @@
             <button
               class="play-main"
               onclick={() => setPlaying(!playing)}
-              aria-label={playing ? "暂停" : "开始浮现"}
+              aria-label={playing ? $dict.pause : $dict.startFlow}
             >
               {#if playing}<Icon name="pause" size={20} />{:else}<Icon name="play" size={20} />{/if}
             </button>
             <label class="ctl grow">
-              倍速 {speed.toFixed(1)}× · 约 {wpmAtSpeed(DEFAULT_WPM, speed)} 字/分钟
+              {$dict.speedWpm(speed.toFixed(1), wpmAtSpeed(DEFAULT_WPM, speed))}
               <Slider
                 bind:value={speed}
                 min={0.5}
                 max={3}
                 step={0.1}
                 format={(v) => `${v.toFixed(1)}×`}
-                label="倍速"
+                label={$dict.speed}
                 onchange={() => {
                   if (playing) restartLoop();
                   void saveProgress();
@@ -1779,34 +1771,34 @@
           </div>
 
           <div class="amb-block">
-            <div class="chips" role="group" aria-label="氛围音">
+            <div class="chips" role="group" aria-label={$dict.ambienceAria}>
               {#each AMBIENCE_DEFS as d}
                 <button
                   class="chip"
                   class:on={amb.isActive(d.id)}
                   onclick={() => toggleAmb(d.id)}
-                  title={d.hint}
+                  title={ambHint(d.id, $lang)}
                 >
-                  <Icon name={AMB_ICON[d.id]} size={15} />{d.label}
+                  <Icon name={AMB_ICON[d.id]} size={15} />{ambLabel(d.id, $lang)}
                 </button>
               {/each}
               <button class="chip" onclick={toggleMuteAll}>
-                <Icon name="mute" size={15} />{ambMuted ? "取消静音" : "全部静音"}
+                <Icon name="mute" size={15} />{ambMuted ? $dict.unmuteAll : $dict.muteAll}
               </button>
             </div>
-            <p class="amb-note muted">14 首全部为真实录音 · CC0 / 公共领域</p>
+            <p class="amb-note muted">{$dict.ambNote}</p>
             {#if Object.keys(ambActive).length > 0}
               <div class="vol-rows">
                 {#each Object.entries(ambActive) as [id, vol]}
                   <label class="vol-row">
-                    {AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id}
+                    {ambLabel(id, $lang)}
                     <Slider
                       value={vol}
                       min={0}
                       max={0.5}
                       step={0.05}
                       format={(v) => `${Math.round((v / 0.5) * 100)}%`}
-                      label="{AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id}音量"
+                      label={`${ambLabel(id, $lang)} ${$dict.volume}`}
                       oninput={(v) => setAmbVol(id as AmbienceId, v)}
                     />
                   </label>
@@ -1821,11 +1813,11 @@
               class:on={ttsOn}
               onclick={toggleTts}
             >
-              <Icon name="tts" size={16} /> 朗读 {ttsOn ? "· 开" : "· 关"}
+              <Icon name="tts" size={16} /> {$dict.readAloud} {$dict.onOff(ttsOn)}
             </button>
             <!-- v4.3 §1：书签——当前段存一条，可写一句备注。 -->
             <button class="capsule" onclick={addBookmark}>
-              <Icon name="bookmark" size={16} /> 书签
+              <Icon name="bookmark" size={16} /> {$dict.bookmarkBtn}
             </button>
             <div class="timer-cell">
               <button
@@ -1833,12 +1825,12 @@
                 class:on={sleepTimer !== null}
                 onclick={() => (timerPopOpen = !timerPopOpen)}
               >
-                <Icon name="timer" size={16} /> 定时{sleepTimer ? ` · ${sleepLeftText}` : ""}
+                <Icon name="timer" size={16} /> {$dict.timer}{sleepTimer ? ` · ${sleepLeftText()}` : ""}
               </button>
             </div>
             <div class="font-cell">
               <button class="capsule" onclick={() => (fontPanelOpen = !fontPanelOpen)}>
-                <Icon name="font" size={16} /> 字体 · {FONT_LABEL[fontKey] ?? "宋体"}
+                <Icon name="font" size={16} /> {$dict.font} · {fontLabel(fontKey, $lang)}
               </button>
               {#if fontPanelOpen}
                 <div
@@ -1863,25 +1855,25 @@
                           fontPanelOpen = false;
                         }}
                       >
-                        {f.label}
+                        {fontLabel(f.key, $lang)}
                       </button>
                     {/each}
                   </div>
                   <label class="ctl">
-                    字号 {fontSize}px
+                    {$dict.fontSize(fontSize)}
                     <Slider
                       bind:value={fontSize}
                       min={18}
                       max={30}
                       step={1}
                       format={(v) => `${v}px`}
-                      label="字号"
+                      label={$dict.fontSizeLabel}
                       onchange={rewrap}
                     />
                   </label>
                   <div class="lang-row">
-                    <span class="muted">朗读语言</span>
-                    {#each [["auto", "自动"], ["zh", "中文"], ["en", "英文"]] as [key, label]}
+                    <span class="muted">{$dict.readLang}</span>
+                    {#each [["auto", $dict.ttsLangAuto], ["zh", $dict.ttsLangZh], ["en", $dict.ttsLangEn]] as [key, label]}
                       <button
                         class="capsule sm"
                         class:on={ttsLangPref === key}
@@ -1892,9 +1884,9 @@
                     {/each}
                   </div>
                   <div class="voice-sec">
-                    <p class="sec-title">朗读音色（内置开源）</p>
+                    <p class="sec-title">{$dict.voiceTitle}</p>
                     <div class="lang-row">
-                      <span class="muted">中文</span>
+                      <span class="muted">{$dict.voiceZh}</span>
                       {#each VOICE_OPTIONS.filter((v) => v.lang === "zh") as v}
                         <span class="voice-pick">
                           <button
@@ -1909,7 +1901,7 @@
                             disabled={trialBusy === v.id}
                             onclick={() => trialVoice(v.id)}
                           >
-                            {trialBusy === v.id ? "试听中…" : "试听"}
+                            {trialBusy === v.id ? $dict.trialBusyBtn : $dict.trialBtn}
                           </button>
                         </span>
                       {/each}
@@ -1918,11 +1910,11 @@
                         class:on={ttsVoiceZh === "system"}
                         onclick={() => setVoice("zh", "system")}
                       >
-                        系统语音
+                        {$dict.systemVoice}
                       </button>
                     </div>
                     <div class="lang-row">
-                      <span class="muted">英文</span>
+                      <span class="muted">{$dict.voiceEn}</span>
                       {#each VOICE_OPTIONS.filter((v) => v.lang === "en") as v}
                         <span class="voice-pick">
                           <button
@@ -1937,7 +1929,7 @@
                             disabled={trialBusy === v.id}
                             onclick={() => trialVoice(v.id)}
                           >
-                            {trialBusy === v.id ? "试听中…" : "试听"}
+                            {trialBusy === v.id ? $dict.trialBusyBtn : $dict.trialBtn}
                           </button>
                         </span>
                       {/each}
@@ -1946,38 +1938,45 @@
                         class:on={ttsVoiceEn === "system"}
                         onclick={() => setVoice("en", "system")}
                       >
-                        系统语音
+                        {$dict.systemVoice}
                       </button>
                     </div>
-                    <p class="about-note">
-                      音源：英文 Kokoro-82M（Apache 2.0）· 中文 Piper 华妍 / 英文 Lessac（MIT）。
-                      首次下载后离线可用；普通话音质弱于英语。
-                    </p>
+                    <p class="about-note">{$dict.voiceAbout}</p>
                   </div>
                   <div class="voice-sec">
-                    <p class="sec-title">夜读护眼</p>
+                    <p class="sec-title">{$dict.nightTitle}</p>
                     <div class="lang-row">
                       <button class="capsule sm" class:on={night} onclick={toggleNight}>
-                        <Icon name="night" size={14} /> {night ? "夜间模式 · 开" : "夜间模式 · 关"}
+                        <Icon name="night" size={14} /> {$dict.nightMode} {$dict.onOff(night)}
                       </button>
                       <button class="capsule sm" class:on={nightAuto} onclick={toggleNightAuto}>
-                        自动切换（22:00–07:00）
+                        {$dict.nightAutoBtn}
                       </button>
                     </div>
-                    <p class="about-note">暖色纸感背景，晚上背书不刺眼；22:00–07:00 可自动切换，手动开关优先于自动。</p>
+                    <p class="about-note">{$dict.nightAbout}</p>
                   </div>
                   <!-- v4.3 §2/§4：阅读设置——自动进章、悬浮球隐藏。 -->
                   <div class="voice-sec">
-                    <p class="sec-title">阅读设置</p>
+                    <p class="sec-title">{$dict.settingsTitle}</p>
                     <div class="lang-row">
                       <button class="capsule sm" class:on={autoNext} onclick={toggleAutoNext}>
-                        读完自动进下一章 · {autoNext ? "开" : "关"}
+                        {$dict.autoNextBtn(autoNext)}
                       </button>
                       <button class="capsule sm" class:on={orbHidden} onclick={() => setOrbHidden(!orbHidden)}>
-                        隐藏悬浮球 · {orbHidden ? "已隐藏" : "显示中"}
+                        {$dict.orbHideBtn(orbHidden)}
                       </button>
                     </div>
-                    <p class="about-note">自动进章：读完一章 3 秒后进入下一章，可随时取消。悬浮球隐藏后可用右边缘的小标签唤回。</p>
+                    <!-- 界面语言切换（中文 / English，立即生效，与首页顶栏共用同一偏好）。 -->
+                    <div class="lang-row">
+                      <span class="muted">{$dict.langLabel}</span>
+                      <button class="capsule sm" class:on={$lang === "zh"} onclick={() => setLang("zh")}>
+                        中文
+                      </button>
+                      <button class="capsule sm" class:on={$lang === "en"} onclick={() => setLang("en")}>
+                        English
+                      </button>
+                    </div>
+                    <p class="about-note">{$dict.settingsAbout}</p>
                   </div>
                 </div>
               {/if}
@@ -1990,16 +1989,16 @@
           <button
             class="play-mini"
             onclick={() => setPlaying(!playing)}
-            aria-label={playing ? "暂停" : "开始浮现"}
+            aria-label={playing ? $dict.pause : $dict.startFlow}
           >
             {#if playing}<Icon name="pause" size={17} />{:else}<Icon name="play" size={17} />{/if}
           </button>
-          <span class="dock-speed">{speed.toFixed(1)}× · {progressPct}%{#if sleepTimer} · {sleepLeftText}{/if}</span>
+          <span class="dock-speed">{speed.toFixed(1)}× · {progressPct}%{#if sleepTimer} · {sleepLeftText()}{/if}</span>
           <button
             class="capsule sm"
             class:on={ttsOn}
             onclick={toggleTts}
-            aria-label="朗读开关"
+            aria-label={$dict.readAloudToggle}
           >
             <Icon name="tts" size={15} />
           </button>
@@ -2008,7 +2007,7 @@
             class="capsule sm"
             class:on={sleepTimer !== null}
             onclick={() => (timerPopOpen = !timerPopOpen)}
-            aria-label="睡眠定时"
+            aria-label={$dict.sleepTimerAria}
           >
             <Icon name="timer" size={15} />
           </button>
@@ -2016,14 +2015,14 @@
             class="capsule sm"
             class:on={night}
             onclick={toggleNight}
-            aria-label="夜间模式"
+            aria-label={$dict.nightAria}
           >
             <Icon name="night" size={15} />
           </button>
           <button
             class="dock-expand"
             onclick={() => (dockOpen = true)}
-            aria-label="展开控制条"
+            aria-label={$dict.expandDock}
           >
             <Icon name="chevron-up" size={18} />
           </button>
@@ -2038,16 +2037,16 @@
         <div class="drawer-head">
           <div class="tabs">
             <button class:active={drawerTab === "chapters"} onclick={() => (drawerTab = "chapters")}>
-              章节
+              {$dict.chaptersTab}
             </button>
             <button class:active={drawerTab === "nodes"} onclick={() => (drawerTab = "nodes")}>
-              回顾节点（{nodeCount}）
+              {$dict.nodesTab(nodeCount)}
             </button>
             <button class:active={drawerTab === "bookmarks"} onclick={() => (drawerTab = "bookmarks")}>
-              书签（{bookmarks.length}）
+              {$dict.bookmarksTab(bookmarks.length)}
             </button>
           </div>
-          <button class="capsule sm" onclick={() => (drawerOpen = false)}><Icon name="x" size={14} /> 关闭</button>
+          <button class="capsule sm" onclick={() => (drawerOpen = false)}><Icon name="x" size={14} /> {$dict.close}</button>
         </div>
         {#if drawerTab === "chapters"}
           <ul class="chapter-list">
@@ -2063,21 +2062,21 @@
                   }}
                 >
                   <span class="chapter-title">{c.title}</span>
-                  <span class="muted">{c.end_para - c.start_para + 1} 段</span>
+                  <span class="muted">{$dict.chapterParas(c.end_para - c.start_para + 1)}</span>
                 </button>
               </li>
             {/each}
             {#if chapters2.length === 0}
-              <li class="muted">未检测到章节结构。</li>
+              <li class="muted">{$dict.noChapters}</li>
             {/if}
           </ul>
         {:else if drawerTab === "nodes"}
           <div class="node-tools">
             <button class="capsule sm" onclick={exportNodes}>
-              <Icon name="download" size={14} /> 导出节点
+              <Icon name="download" size={14} /> {$dict.exportNodesBtn}
             </button>
             <button class="capsule sm" onclick={() => nodeFileInput?.click()}>
-              <Icon name="upload" size={14} /> 导入节点
+              <Icon name="upload" size={14} /> {$dict.importNodesBtn}
             </button>
             <input
               type="file"
@@ -2091,11 +2090,11 @@
               }}
             />
           </div>
-          <p class="about-note">改名、删除随进度保存；导出 JSON（含书签）可到另一台设备导入。云同步后续版本再做。</p>
+          <p class="about-note">{$dict.nodesAbout}</p>
           {#if nodeChapterFilter}
             <p class="filter-chip">
-              只看“{nodeChapterFilter}”
-              <button onclick={() => (nodeChapterFilter = null)}>× 全部</button>
+              {$dict.onlyChapter(nodeChapterFilter)}
+              <button onclick={() => (nodeChapterFilter = null)}>{$dict.allChapters}</button>
             </p>
           {/if}
           <div class="node-list">
@@ -2130,20 +2129,20 @@
                           if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
                           if (e.key === "Escape") renamingNode = null;
                         }}
-                        aria-label="重命名节点"
+                        aria-label={$dict.renameNodeAria}
                       />
                     {:else}
                       <button
                         class="mini-op"
                         onclick={() => (renamingNode = n.id)}
-                        aria-label="改名"
+                        aria-label={$dict.renameAria}
                       >
                         <Icon name="edit" size={14} />
                       </button>
                       <button
                         class="mini-op"
                         onclick={() => deleteNode(n.id)}
-                        aria-label="删除节点"
+                        aria-label={$dict.deleteNodeAria}
                       >
                         <Icon name="x" size={14} />
                       </button>
@@ -2153,18 +2152,18 @@
               {/each}
             {/each}
             {#if visibleNodes.length === 0}
-              <p class="muted">本章没有检测到图表。</p>
+              <p class="muted">{$dict.noNodesChapter}</p>
             {/if}
             {#if deletedNodes.length > 0}
-              <p class="node-group">已删除（可恢复）</p>
+              <p class="node-group">{$dict.deletedGroup}</p>
               {#each deletedNodes as n}
                 <div class="node-item deleted">
                   <span class="node-text">
                     <span class="node-title">{nodeNames[n.id] ?? n.title}</span>
                     <span class="muted node-summary">{n.summary}</span>
                   </span>
-                  <button class="mini-op restore-op" onclick={() => restoreNode(n.id)} aria-label="恢复节点">
-                    <Icon name="restore" size={14} /> 恢复
+                  <button class="mini-op restore-op" onclick={() => restoreNode(n.id)} aria-label={$dict.restoreNodeAria}>
+                    <Icon name="restore" size={14} /> {$dict.restore}
                   </button>
                 </div>
               {/each}
@@ -2172,24 +2171,24 @@
           </div>
         {:else}
           <!-- v4.3 §1：书签列表——点一条跳转，左滑露出删除，备注可改。 -->
-          <p class="about-note">在阅读页点“书签”按钮，把当前段存下来；书签随进度保存，导出 JSON 时与节点同一份。</p>
+          <p class="about-note">{$dict.bookmarksAbout}</p>
           <div class="node-list">
             {#each bookmarks as b}
               <div class="bm-wrap">
-                <button class="bm-del" onclick={() => deleteBookmark(b.id)}>删除</button>
+                <button class="bm-del" onclick={() => deleteBookmark(b.id)}>{$dict.deleteWord}</button>
                 <div
                   class="bm-item"
                   class:snap={bmDragId !== b.id}
                   style="transform: translateX({bmSwipe[b.id] ?? 0}px);"
                   onpointerdown={onBmPointerDown(b)}
                   role="group"
-                  aria-label="书签，左滑删除"
+                  aria-label={$dict.bookmarkAria}
                 >
                   <button class="node-main" onclick={() => jumpToBookmark(b)}>
                     <span class="node-kind"><Icon name="bookmark" size={13} /></span>
                     <span class="node-text">
-                      <span class="node-title">{b.note || `第 ${b.para_index + 1} 段书签`}</span>
-                      <span class="muted node-summary">{formatRecency(b.created_at)} · 第 {b.para_index + 1} 段</span>
+                      <span class="node-title">{b.note || $dict.bookmarkDefault(b.para_index + 1)}</span>
+                      <span class="muted node-summary">{formatRecency(b.created_at, $lang)} · {$dict.paraSingle(b.para_index + 1)}</span>
                     </span>
                   </button>
                   <span class="node-ops">
@@ -2197,7 +2196,7 @@
                       <input
                         class="rename-input"
                         value={b.note}
-                        placeholder="写一句备注"
+                        placeholder={$dict.bookmarkNotePlaceholder}
                         onchange={(e) => {
                           renameBookmark(b.id, e.currentTarget.value.trim());
                           renamingBm = null;
@@ -2206,20 +2205,20 @@
                           if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
                           if (e.key === "Escape") renamingBm = null;
                         }}
-                        aria-label="写一句备注"
+                        aria-label={$dict.noteAria}
                       />
                     {:else}
                       <button
                         class="mini-op"
                         onclick={() => (renamingBm = b.id)}
-                        aria-label="写备注"
+                        aria-label={$dict.editNoteAria}
                       >
                         <Icon name="edit" size={14} />
                       </button>
                       <button
                         class="mini-op"
                         onclick={() => deleteBookmark(b.id)}
-                        aria-label="删除书签"
+                        aria-label={$dict.deleteBookmarkAria}
                       >
                         <Icon name="x" size={14} />
                       </button>
@@ -2229,7 +2228,7 @@
               </div>
             {/each}
             {#if bookmarks.length === 0}
-              <p class="muted">还没有书签。在阅读页点“书签”按钮，把当前段存下来。</p>
+              <p class="muted">{$dict.noBookmarks}</p>
             {/if}
           </div>
         {/if}
@@ -2239,15 +2238,15 @@
     <!-- v4.3 §5：睡眠定时面板（固定悬浮层，顶栏/收起态的定时按钮都能点开）。 -->
     {#if timerPopOpen}
       <div class="timer-pop timer-pop-fixed">
-        <p class="sec-title">睡眠定时</p>
+        <p class="sec-title">{$dict.sleepTitle}</p>
         {#each [15, 30, 45, 60] as m}
           <button class="timer-opt" onclick={() => startSleepTimer(m)}>
-            {m} 分钟后停止 {#if m === 15 || m === 30}<span class="timer-tag">常用</span>{/if}
+            {$dict.sleepMinOpt(m)} {#if m === 15 || m === 30}<span class="timer-tag">{$dict.sleepCommon}</span>{/if}
           </button>
         {/each}
-        <button class="timer-opt" onclick={startChapterTimer}>读完本章停</button>
+        <button class="timer-opt" onclick={startChapterTimer}>{$dict.sleepChapterOpt}</button>
         {#if sleepTimer}
-          <button class="timer-opt danger" onclick={cancelSleepTimer}>取消定时</button>
+          <button class="timer-opt danger" onclick={cancelSleepTimer}>{$dict.sleepCancel}</button>
         {/if}
       </div>
     {/if}

@@ -6,11 +6,12 @@
   import { readCachedProgress } from "$lib/progressStore";
   import { applyNightTheme, resolveNight, setNightManual } from "$lib/night";
   import { currentBook, currentDoc } from "$lib/store";
+  import { dict, fontLabel, lang, setLang, t } from "$lib/i18n";
   import Icon from "$lib/Icon.svelte";
   import type { BookInfo, Chapter, FlowDocument, HistoryEntry, Progress } from "$lib/types";
 
   // M0：验证前后端是否调通（后端 greet 命令）
-  let backend = $state("连接中…");
+  let backend = $state(t().backendConnecting);
   let book: BookInfo | null = $state(null);
   let progressPct = $state(0);
   let progressLine = $state(0);
@@ -18,8 +19,8 @@
 
   let speed = $state(1.2);
   let noise = $state(true);
-  let font = $state("宋体");
-  const HOME_FONTS = ["宋体", "黑体", "楷体", "圆体"];
+  let fontKey = $state("song");
+  const HOME_FONTS = ["song", "hei", "kai", "yuan"];
 
   // v4.3 §1：阅读记录（最近读过的章节，点一条回到当时位置继续读）。
   let historyItems = $state<
@@ -38,20 +39,14 @@
     applyNightTheme();
     try {
       const saved = localStorage.getItem("flowreader-font");
-      const map: Record<string, string> = {
-        song: "宋体",
-        hei: "黑体",
-        kai: "楷体",
-        yuan: "圆体",
-      };
-      if (saved && map[saved]) font = map[saved];
+      if (saved && HOME_FONTS.includes(saved)) fontKey = saved;
     } catch {
       /* 忽略 */
     }
     try {
       backend = await invoke("greet", { name: "FlowReader" });
     } catch {
-      backend = "后端未连接（网页预览模式）";
+      backend = t().backendOffline;
     }
     try {
       const books = await invoke<BookInfo[]>("list_library");
@@ -100,7 +95,7 @@
           const para = lines[saved.line_index]?.paraIndex ?? 0;
           historyItems = [
             {
-              chapter: ch?.title ?? "继续阅读",
+              chapter: ch?.title ?? t().continueFallback,
               para_index: para,
               para_pos: ch ? para - ch.start_para + 1 : para + 1,
               line_index: saved.line_index,
@@ -129,24 +124,29 @@
   <header class="topbar">
     <div class="brand"><span class="dot-active"></span> FlowReader</div>
     <div class="topbar-right">
-      <span class="topbar-sub">今日阅读 · 15 分钟目标</span>
+      <span class="topbar-sub">{$dict.todayGoal}</span>
       <!-- v4.3 §5：夜间模式入口（首页也能切换）。 -->
-      <button class="night-btn" class:on={night} onclick={toggleNightHome} aria-label="夜间模式">
-        <Icon name="night" size={15} /> 夜间
+      <button class="night-btn" class:on={night} onclick={toggleNightHome} aria-label={$dict.night}>
+        <Icon name="night" size={15} /> {$dict.night}
       </button>
+      <!-- 界面语言切换（中文 / English，立即生效，偏好存 localStorage）。 -->
+      <div class="lang-switch" role="group" aria-label={$dict.langLabel}>
+        <button class:on={$lang === "zh"} onclick={() => setLang("zh")}>中文</button>
+        <button class:on={$lang === "en"} onclick={() => setLang("en")}>English</button>
+      </div>
     </div>
   </header>
 
   <section class="grid">
     <!-- 继续阅读：主卡片，占两列 -->
     <article class="bento hero">
-      <p class="eyebrow">继续阅读</p>
+      <p class="eyebrow">{$dict.continueReading}</p>
       <h1>{book?.title ?? "考研政治核心背诵笔记"}</h1>
       <p class="muted">
         {#if progressPct > 0}
-          已读 {progressPct}% · 第 {progressLine + 1} / {totalLines} 行
+          {$dict.readProgress(progressPct, progressLine + 1, totalLines)}
         {:else}
-          {book ? `共 ${book.paragraph_count} 段 · 约 ${book.total_chars} 字` : "马原导论 · 第 3 条 / 共 5 条"}
+          {book ? $dict.bookMeta(book.paragraph_count, book.total_chars) : "马原导论 · 第 3 条 / 共 5 条"}
         {/if}
       </p>
       <div class="flow-preview">
@@ -154,66 +154,60 @@
         <p class="line focus">马克思主义的基本方法：辩证唯物主义和历史唯物主义。</p>
         <p class="line dim">马克思主义产生的条件：社会根源、阶级基础、直接理论来源。</p>
       </div>
-      <button class="primary" disabled={!book} onclick={openReader}><Icon name="play" size={16} /> 继续浮现阅读</button>
+      <button class="primary" disabled={!book} onclick={openReader}><Icon name="play" size={16} /> {$dict.continueFlow}</button>
     </article>
 
     <!-- 倍速 -->
     <article class="bento">
-      <p class="eyebrow"><Icon name="speed" size={14} /> 倍速</p>
+      <p class="eyebrow"><Icon name="speed" size={14} /> {$dict.speed}</p>
       <p class="big">{speed.toFixed(1)}×</p>
-      <input type="range" min="0.5" max="3" step="0.1" bind:value={speed} aria-label="倍速" />
-      <p class="muted">约 {Math.round(220 * speed)} 字 / 分钟</p>
+      <input type="range" min="0.5" max="3" step="0.1" bind:value={speed} aria-label={$dict.speed} />
+      <p class="muted">{$dict.wpm(Math.round(220 * speed))}</p>
     </article>
 
     <!-- 氛围音 -->
     <article class="bento">
-      <p class="eyebrow"><Icon name="rain" size={14} /> 氛围音</p>
-      <p class="big">{noise ? "雨声 · 开" : "已关闭"}</p>
-      <button onclick={() => (noise = !noise)}>{noise ? "关闭" : "开启"}</button>
+      <p class="eyebrow"><Icon name="rain" size={14} /> {$dict.ambience}</p>
+      <p class="big">{noise ? $dict.ambRainOn : $dict.ambOff}</p>
+      <button onclick={() => (noise = !noise)}>{noise ? $dict.ambTurnOff : $dict.ambTurnOn}</button>
     </article>
 
     <!-- 字体：一个格子，点按切换 -->
     <article class="bento">
-      <p class="eyebrow"><Icon name="font" size={14} /> 字体</p>
-      <p class="big">{font}</p>
+      <p class="eyebrow"><Icon name="font" size={14} /> {$dict.font}</p>
+      <p class="big">{fontLabel(fontKey, $lang)}</p>
       <button
         onclick={() => {
-          const i = HOME_FONTS.indexOf(font);
-          font = HOME_FONTS[(i + 1) % HOME_FONTS.length];
+          const i = HOME_FONTS.indexOf(fontKey);
+          fontKey = HOME_FONTS[(i + 1) % HOME_FONTS.length];
           try {
-            const map: Record<string, string> = {
-              宋体: "song",
-              黑体: "hei",
-              楷体: "kai",
-              圆体: "yuan",
-            };
-            localStorage.setItem("flowreader-font", map[font] ?? "song");
+            localStorage.setItem("flowreader-font", fontKey);
           } catch {
             /* 忽略 */
           }
         }}
       >
-        切换字体
+        {$dict.switchFont}
       </button>
     </article>
 
     <!-- 书架 -->
     <article class="bento">
-      <p class="eyebrow"><Icon name="book" size={14} /> 书架</p>
-      <p class="big">{book ? "1 本书" : "3 本书"}</p>
+      <p class="eyebrow"><Icon name="book" size={14} /> {$dict.shelf}</p>
+      <p class="big">{$dict.bookCount(book ? 1 : 3)}</p>
       <p class="muted">{book?.title ?? "考研政治背诵笔记 · 考研英语阅读话题 · 生化能量代谢"}</p>
     </article>
 
     <!-- 后端连接状态（M0 验证用） -->
     <article class="bento">
-      <p class="eyebrow"><Icon name="settings" size={14} /> 后端状态</p>
+      <p class="eyebrow"><Icon name="settings" size={14} /> {$dict.backendStatus}</p>
       <p class="muted">{backend}</p>
     </article>
   </section>
 
   <!-- v4.3 §1：阅读记录——最近读过的章节，点一条回到当时位置继续读。 -->
   <section class="bento history">
-    <p class="eyebrow"><Icon name="history" size={14} /> 阅读记录</p>
+    <p class="eyebrow"><Icon name="history" size={14} /> {$dict.historyTitle}</p>
     {#if historyItems.length > 0}
       <ul class="history-list">
         {#each historyItems as h}
@@ -223,9 +217,9 @@
                 <span class="history-chapter">{h.chapter}</span>
                 <span class="muted">
                   {#if h.para_total > 0}
-                    读到第 {h.para_pos} / {h.para_total} 段 ·
+                    {$dict.historyPara(h.para_pos, h.para_total)}
                   {/if}
-                  {formatRecency(h.updated_at)}
+                  {formatRecency(h.updated_at, $lang)}
                 </span>
               </span>
               <span class="history-go"><Icon name="chevron-right" size={16} /></span>
@@ -234,7 +228,7 @@
         {/each}
       </ul>
     {:else}
-      <p class="muted">还没有阅读记录。开始读一会儿，这里会出现你读过的章节。</p>
+      <p class="muted">{$dict.historyEmpty}</p>
     {/if}
   </section>
 </main>
@@ -384,6 +378,30 @@
   .night-btn.on {
     background: var(--accent-soft);
     color: var(--accent-text);
+  }
+
+  /* 界面语言切换：分段按钮，与夜间按钮同高（32px）。 */
+  .lang-switch {
+    display: inline-flex;
+    background: var(--surface-2);
+    border-radius: 999px;
+    padding: 3px;
+    gap: 2px;
+  }
+
+  .lang-switch button {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: none;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+
+  .lang-switch button.on {
+    background: var(--surface-1);
+    color: var(--text);
+    font-weight: 600;
   }
 
   /* v4.3 §1：阅读记录区 */

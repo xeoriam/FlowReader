@@ -1,5 +1,6 @@
 // 流动阅读的纯前端逻辑：按实测宽度切行 + 节拍（与 Rust metronome 同公式）。
 import type { FlowDocument, ReaderLine } from "./types";
+import type { Lang } from "./i18n";
 
 export const DEFAULT_WPM = 220;
 
@@ -273,17 +274,23 @@ export function snapWordWindow(
   return { start: s, end: e };
 }
 
-/** 相对时间文案（今天 HH:mm / 昨天 HH:mm / M月d日 HH:mm），阅读记录与书签共用。 */
-export function formatRecency(tsSecs: number): string {
+/** 相对时间文案（阅读记录与书签共用）：中文“今天 HH:mm / 昨天 HH:mm / M月d日 HH:mm”，英文“Today / Yesterday / M/D”。 */
+export function formatRecency(tsSecs: number, lang: Lang = "zh"): string {
   const d = new Date(tsSecs * 1000);
   const now = new Date();
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
-  if (d.toDateString() === now.toDateString()) return `今天 ${hh}:${mm}`;
+  const today = lang === "en" ? "Today" : "今天";
+  const yesterday = lang === "en" ? "Yesterday" : "昨天";
+  if (d.toDateString() === now.toDateString()) return `${today} ${hh}:${mm}`;
   const y = new Date(now);
   y.setDate(now.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return `昨天 ${hh}:${mm}`;
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+  if (d.toDateString() === y.toDateString()) return `${yesterday} ${hh}:${mm}`;
+  const md =
+    lang === "en"
+      ? `${d.getMonth() + 1}/${d.getDate()}`
+      : `${d.getMonth() + 1}月${d.getDate()}日`;
+  return `${md} ${hh}:${mm}`;
 }
 
 /** 连续字符流：整章文字拼成一条带子，每个字符记所属段落下标。 */
