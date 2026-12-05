@@ -2,6 +2,7 @@
   "name": "flow-reader",
   "version": "0.1.0",
   "description": "FlowReader - minimalist hands-free flowing reader (Tauri 2 + Svelte)",
+  "author": "xeoriam & Muse",
   "type": "module",
   "scripts": {
     "dev": "vite dev",

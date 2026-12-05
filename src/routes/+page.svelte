@@ -116,6 +116,7 @@
   });
 
   function openReader() {
+    if (!book) return; // 样书已下架：书架为空时不进阅读页。
     void goto("/reader?book=politics-2027");
   }
 
@@ -153,7 +154,7 @@
         <p class="line focus">马克思主义的基本方法：辩证唯物主义和历史唯物主义。</p>
         <p class="line dim">马克思主义产生的条件：社会根源、阶级基础、直接理论来源。</p>
       </div>
-      <button class="primary" onclick={openReader}><Icon name="play" size={16} /> 继续浮现阅读</button>
+      <button class="primary" disabled={!book} onclick={openReader}><Icon name="play" size={16} /> 继续浮现阅读</button>
     </article>
 
     <!-- 倍速 -->

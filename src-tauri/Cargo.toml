@@ -2,7 +2,7 @@
 name = "flow-reader"
 version = "0.1.0"
 description = "FlowReader - minimalist hands-free flowing reader"
-authors = ["you"]
+authors = ["xeoriam", "Muse"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

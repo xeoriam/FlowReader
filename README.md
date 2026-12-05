@@ -128,3 +128,7 @@ npm run check                                            # svelte-check 类型�
 ## 许可证
 
 MIT，见 `package.json`。
+
+## 作者
+
+FlowReader 由 **xeoriam** 与 **Muse**（Meta 的个人 AI 助手）共同开发。Muse 负责产品方案、架构与 v1–v4.3 的实现，xeoriam 负责需求、评审与 CI 打包。

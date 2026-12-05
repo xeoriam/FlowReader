@@ -216,13 +216,19 @@ pub fn parse_markdown(text: &str) -> Document {
 /// DOCX：按文档顺序抽取段落文本；表格按“单元格之间用空格连接、每行一格段落”的方式
 /// 展开为正文段落（不丢表内文字）；段落样式按 Word 样式名映射。
 pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
+    let path = path.as_ref();
+    let bytes = fs::read(path).map_err(io_err)?;
+    parse_docx_bytes(&bytes, &path.display().to_string())
+}
+
+/// DOCX 的字节版：与 parse_docx 同逻辑，`display` 只用于报错文案。
+/// 供测试用 docx-rs 现场生成的合成文档直接解析，不依赖磁盘上的样书文件。
+pub(crate) fn parse_docx_bytes(bytes: &[u8], display: &str) -> ImportResult<Document> {
     use docx_rs::{
         DocumentChild, ParagraphChild, RunChild, TableCellContent, TableChild, TableRowChild,
     };
-    let path = path.as_ref();
-    let bytes = fs::read(path).map_err(io_err)?;
-    let docx = docx_rs::read_docx(&bytes)
-        .map_err(|e| ImportError(format!("解析 DOCX 失败（{}）：{e}", path.display())))?;
+    let docx = docx_rs::read_docx(bytes)
+        .map_err(|e| ImportError(format!("解析 DOCX 失败（{display}）：{e}")))?;
     let mut paragraphs: Vec<Paragraph> = Vec::new();
     let mut markers: Vec<StructureMarker> = Vec::new();
 
@@ -346,10 +352,7 @@ pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
     }
 
     if paragraphs.is_empty() {
-        return Err(ImportError(format!(
-            "DOCX 中没有读到任何段落：{}",
-            path.display()
-        )));
+        return Err(ImportError(format!("DOCX 中没有读到任何段落：{display}")));
     }
     // 标题：优先找含书名的段落；书名可能被拆成两段（如“2027 考研政治”+
     // “核心背诵笔记”），下一段若无空格且拼起来不超过 30 字就接上。
@@ -383,7 +386,8 @@ pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
         }
     }
     .unwrap_or_else(|| {
-        path.file_stem()
+        Path::new(display)
+            .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("未命名文档")
             .to_string()
@@ -391,6 +395,55 @@ pub fn parse_docx(path: impl AsRef<Path>) -> ImportResult<Document> {
     let mut doc = Document::new(title, paragraphs);
     attach_structure(&mut doc, markers);
     Ok(doc)
+}
+
+/// 测试用合成 docx：用 docx-rs 现场生成一个小文档，覆盖与真实样书相同的
+/// 解析能力——标题、目录块跳过、Heading1/2/3 分章、真实表格、文本表格。
+/// 样书（考研政治笔记）已下架，不再依赖它。
+#[cfg(test)]
+pub(crate) fn synthetic_docx_bytes() -> Vec<u8> {
+    use docx_rs::{Docx, Paragraph, Run, Table, TableCell, TableRow};
+    fn p(text: &str) -> Paragraph {
+        Paragraph::new().add_run(Run::new().add_text(text))
+    }
+    fn h(text: &str, style: &str) -> Paragraph {
+        Paragraph::new()
+            .style(style)
+            .add_run(Run::new().add_text(text))
+    }
+    let table = Table::new(vec![
+        TableRow::new(vec![
+            TableCell::new().add_paragraph(p("名称")),
+            TableCell::new().add_paragraph(p("数值")),
+        ]),
+        TableRow::new(vec![
+            TableCell::new().add_paragraph(p("速度")),
+            TableCell::new().add_paragraph(p("快速")),
+        ]),
+    ]);
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    Docx::new()
+        .add_paragraph(h("合成测试文档", "Title"))
+        .add_paragraph(p("目录"))
+        .add_paragraph(p("第一部分 总论（书页 1–2）"))
+        .add_paragraph(p("第一章 绪论（书页 3–4）"))
+        .add_paragraph(h("第一部分 总论", "Heading1"))
+        .add_paragraph(p("这是总论的第一段正文，介绍全书的主旨与结构。"))
+        .add_paragraph(h("第一章 绪论", "Heading2"))
+        .add_paragraph(p("绪论正文第一段：说明本章要讨论的基本问题。"))
+        .add_paragraph(h("第一节 基本概念", "Heading3"))
+        .add_paragraph(p("第一节正文：先给几个关键概念下定义。"))
+        .add_table(table)
+        .add_paragraph(p("甲 | 乙"))
+        .add_paragraph(p("丙 | 丁"))
+        .add_paragraph(h("第二章 方法", "Heading2"))
+        .add_paragraph(p("第二章正文：介绍本章的研究方法与具体步骤。"))
+        .add_paragraph(h("第二部分 总结", "Heading1"))
+        .add_paragraph(h("第三章 结论", "Heading2"))
+        .add_paragraph(p("结论正文：总结全文并指出不足。"))
+        .pack(&mut cursor)
+        .expect("生成合成测试 docx 失败");
+    cursor.into_inner()
 }
 
 #[cfg(test)]
@@ -414,30 +467,20 @@ mod tests {
     }
 
     #[test]
-    fn docx_politics_note() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/samples/考研政治核心背诵笔记-背诵部分.docx"
-        );
-        let doc = parse_docx(path).expect("解析政治笔记 Word 文档失败");
-        assert!(doc.title.contains("考研政治"), "title={}", doc.title);
+    fn docx_synthetic() {
+        let bytes = synthetic_docx_bytes();
+        let doc = parse_docx_bytes(&bytes, "合成测试.docx").expect("解析合成 docx 失败");
+        assert_eq!(doc.title, "合成测试文档", "title={}", doc.title);
         // 目录块（“目录”～最后一个“（书页 N–M）”条目）已被跳过
         assert!(!doc.paragraphs.iter().any(|p| p.text.trim() == "目录"));
         assert!(!doc.paragraphs.iter().any(|p| p.text.contains("（书页")));
-        eprintln!(
-            "politics docx: title={} paras={} chars={}",
-            doc.title,
-            doc.paragraph_count(),
-            doc.char_count()
-        );
-        // 已知值：47 章、约 66,293 字；允许 OCR/表格展开带来少量偏差。
-        assert!(
-            doc.paragraph_count() > 1000,
-            "paras={}",
-            doc.paragraph_count()
-        );
-        let chars = doc.char_count();
-        assert!((60_000..=75_000).contains(&chars), "chars={chars}");
+        // 标题 1 + 正文/标题 13 + 表格 4 格 = 18 段
+        assert_eq!(doc.paragraph_count(), 18, "paras={}", doc.paragraph_count());
+        // 真实表格节点（摘要取首格）+ 文本表格节点（“甲 | 乙”块）各一个。
+        assert_eq!(doc.nodes.len(), 2, "nodes={:?}", doc.nodes);
+        assert!(doc.nodes.iter().all(|n| n.kind == crate::model::NodeKind::Table));
+        assert!(doc.nodes[0].summary.contains("名称"), "nodes={:?}", doc.nodes);
+        assert!(doc.nodes[1].summary.contains("甲"), "nodes={:?}", doc.nodes);
     }
 
     #[test]

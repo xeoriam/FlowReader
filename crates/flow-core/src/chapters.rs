@@ -383,35 +383,31 @@ mod tests {
     }
 
     #[test]
-    fn politics_doc_chapters_and_nodes() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/samples/考研政治核心背诵笔记-背诵部分.docx"
-        );
-        let mut doc = crate::import::parse_docx(path).expect("解析政治笔记失败");
-        attach_structure(&mut doc, Vec::new());
+    fn synthetic_doc_chapters_and_nodes() {
+        let bytes = crate::import::synthetic_docx_bytes();
+        let doc =
+            crate::import::parse_docx_bytes(&bytes, "合成测试.docx").expect("解析合成 docx 失败");
+        // parse_docx 已在内部调用 attach_structure；不再用空标记重算，
+        // 否则会丢掉真实表格的节点标记。
         let parts = doc.chapters.iter().filter(|c| c.level == 1).count();
         let chapters = doc.chapters.iter().filter(|c| c.level == 2).count();
+        let level3 = doc.chapters.iter().filter(|c| c.level == 3).count();
         eprintln!(
-            "politics: parts={parts} chapters={chapters} level3={} nodes={} total_chapters={}",
-            doc.chapters.iter().filter(|c| c.level == 3).count(),
+            "synthetic: parts={parts} chapters={chapters} level3={level3} nodes={} total_chapters={}",
             doc.nodes.len(),
             doc.chapters.len()
         );
-        for n in &doc.nodes {
-            eprintln!("  node {} {:?} @{} [{}] {}", n.id, n.kind, n.para_index, n.chapter, n.summary);
-        }
-        // 已知值：5 部分、47 章（Heading1=5 除目录外、Heading2=47）。
-        assert_eq!(parts, 5, "parts={parts}");
-        assert_eq!(chapters, 47, "chapters={chapters}");
-        // 该文档 OCR 转 Word 时表格已被压成文本行，真实表格为 0；
-        // 文本表格检测（连续两行以上“甲 | 乙”）应检出百余个节点。
-        assert!(
-            doc.nodes.len() >= 100,
-            "应检出百余个文本表格节点，实际 {}",
-            doc.nodes.len()
-        );
-        // 章节覆盖全文、无重叠；扉页在第一章之前，第一章起点很靠前。
+        // 合成文档：3 个一级章节——Title 样式的标题段本身按检测规则也算一级
+        // 章节（Title → level 1），另有 2 个部分（Heading1）；3 章（Heading2）、
+        // 1 节（Heading3）。
+        assert_eq!(parts, 3, "parts={parts}");
+        assert_eq!(chapters, 3, "chapters={chapters}");
+        assert_eq!(level3, 1, "level3={level3}");
+        assert_eq!(doc.chapters.len(), 7);
+        // 真实表格 1 个 + 文本表格（“甲 | 乙”块）1 个。
+        assert_eq!(doc.nodes.len(), 2, "nodes={:?}", doc.nodes);
+        assert!(doc.nodes.iter().all(|n| n.kind == NodeKind::Table));
+        // 章节覆盖全文、无重叠；第一章起点很靠前。
         assert!(doc.chapters.first().unwrap().start_para <= 5);
         assert_eq!(
             doc.chapters.last().unwrap().end_para,

@@ -9,7 +9,8 @@ use flow_core::model::Document;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-/// 书架上的书。M1 只有一本内置样书（考研政治背诵笔记）。
+/// 书架上的书。内置样书（考研政治背诵笔记）已下架：文件不存在时书架为空，
+/// 前端跳过该示例、不报错。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookInfo {
     pub id: String,
@@ -142,7 +143,11 @@ pub fn load_document(app: AppHandle, source: String) -> Result<Document, String>
 }
 
 #[tauri::command]
-pub fn list_library() -> Vec<BookInfo> {
+pub fn list_library(app: AppHandle) -> Vec<BookInfo> {
+    // 内置样书已下架：文件不存在时返回空书架，前端跳过该示例、不报错。
+    if resolve_source(&app, SAMPLE_BOOK_ID).is_err() {
+        return Vec::new();
+    }
     vec![BookInfo {
         id: SAMPLE_BOOK_ID.to_string(),
         title: "2027 考研政治核心背诵笔记".to_string(),
