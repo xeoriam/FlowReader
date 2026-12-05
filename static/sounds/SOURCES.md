@@ -49,3 +49,38 @@
 
 - Pixabay 音效（Pixabay Content License，可商用、无需署名，如 Soft Rain 111154、Ocean Waves 112906/111362、Birds Forest Morning 15924、Campfire 119594）
 - Freesound CC0 录音（下载需登录账号，本次未采用）
+
+## UI 音效（SFX）——8 首（2026-12-06）
+
+全部来自 Freesound.org，逐个打开声音页面核实为 **CC0 1.0 Universal（公共领域，可商用、可再分发、无需署名）**。作者栏仅作记录，CC0 不要求署名。
+
+**下载方式说明**：Freesound 完整原文件下载需登录账号，本次使用的是网站公开的预览 MP3（`cdn.freesound.org/previews/…-lq.mp3`，与原录音同一作品、同一许可，仅码率较低）。其中 6 首小音效为 24kHz 立体声预览，2 首铃声为 48kHz 单声道预览；原文件多为 44.1–48kHz WAV。如需更高音质，可用免费账号登录 Freesound，按下方声音页面链接下载原文件替换（同一声音 ID）。
+
+**处理说明**：两首铃声按方案时长裁剪 + 淡出；2026-12-06 替换的 jump-blip / error-thud / flow-tick 均从较长录音中裁取单次事件 + 末 30ms 淡出；其余 5 首原样使用，未做任何改动。8 个文件 ffprobe 均可解码，MD5 各不相同。
+
+| 文件 | 用途 / 规格 | 声音页面（来源 URL） | 作者 | 许可 | 原文件 / 备注 |
+|---|---|---|---|---|---|
+| click.mp3 | 轻点，0.048s，1,032 字节 | https://freesound.org/people/Breviceps/sounds/448086/ （Normal click） | Breviceps | CC0 1.0 | 原文件 WAV 0.048s；按钮点按实录 |
+| page-chime.mp3 | 翻页单音，0.8s，13,836 字节 | https://freesound.org/people/Sadiquecat/sounds/791474/ （Bell 01 OS） | Sadiquecat | CC0 1.0 | 原文件 WAV 3.43s；真实小铃铛单次敲击，取前 0.8s、0.5s 起淡出 |
+| bookmark-pop.mp3 | 钉住书签，0.172s，2,064 字节 | https://freesound.org/people/unfa/sounds/245645/ （Cartoon Pop (Clean)） | unfa | CC0 1.0 | 原文件 FLAC 0.171s；人口技 pop 声实录（Zoom H2） |
+| timer-chime.mp3 | 定时结束，1.5s，25,121 字节 | https://freesound.org/people/Sadiquecat/sounds/791475/ （Bell 02 OS） | Sadiquecat | CC0 1.0 | 原文件 WAV 3.85s；另一只真实小铃铛单次敲击，取前 1.5s、1.0s 起淡出；与 page-chime 不是同一只铃 |
+| chapter-done.mp3 | 读完一章，0.64s，4,752 字节 | https://freesound.org/people/ironcross32/sounds/582640/ （Long Rising Tones 02） | ironcross32 | CC0 1.0 | 原文件 WAV 0.64s；三音上行 + 延迟 + 高通滤波。**注意：作者描述为电子音色处理，非原声乐器录音**——已核对过真乐器替代方案（见下方），无更合适的三音上行实录，故采用此 CC0 社区素材；如坚持纯原声，可留空待以后替换 |
+| jump-blip.mp3 | 跳转，0.110s，1,797 字节 | https://freesound.org/people/jcookvoice/sounds/609387/ （fun with fisher price xlophone.wav） | jcookvoice | CC0 1.0 | 原文件 WAV 16.27s；Fisher-Price 玩具木琴实录，取 0.27s 处单音、末 30ms 淡出；质心 5104Hz、高频占比 0.70（旧版 1956Hz / 0.16）。2026-12-06 替换：用户反馈上一版太闷 |
+| error-thud.mp3 | 出错，0.130s，2,565 字节 | https://freesound.org/people/Sadiquecat/sounds/791105/ （Claves - NT5 and SM58 dual mono） | Sadiquecat | CC0 1.0 | 原文件 WAV 36.68s；Gewa 响棒实录（Tascam FR-AV2 + Rode NT5 / SM58），取 5.05s 处单次敲击、末 30ms 淡出；质心 4238Hz、高频占比 0.65（旧版 1975Hz / 0.23）。2026-12-06 替换：用户反馈上一版太闷 |
+| flow-tick.mp3 | 逐行 tick（默认关），0.080s，1,677 字节 | https://freesound.org/people/Sadiquecat/sounds/742279/ （Ashboy34 - Temple block - Lunarlander 1969；原录音 https://freesound.org/people/ashboy34/sounds/544881/ ） | Sadiquecat（原录音 ashboy34） | CC0 1.0 | 原文件 WAV 1.21s；空心木块（硬塑 temple block）单次敲击实录，取开头 0.08s、末 30ms 淡出；峰值 1.00（旧版仅 0.032，几乎听不见）。2026-12-06 替换：用户反馈上一版太闷 |
+| kitten-meow.mp3 | 开屏小猫叫，0.507s，5,448 字节 | https://freesound.org/people/Ineedfreesoundeffectspls/sounds/877613/ （tiny meow） | Ineedfreesoundeffectspls | CC0 1.0 | 原文件 WAV 0.507s；小猫咪单声"喵"实录，原样使用。2026-12-06 加入：用户想要开屏视频里有真实可爱小猫叫声；先用于开屏演示视频，如用户喜欢可再接到 App 开屏里 |
+
+**许可全文**：CC0 1.0 Universal，https://creativecommons.org/publicdomain/zero/1.0/
+
+### 找过但未采用的
+
+- **juskiddink《Bell1.wav》**（15 公斤大钟单次敲击）：页面许可为 **CC-BY 4.0（需署名）**，不符合"免版权"要求，已排除。
+- **Robo9418《Glockenspiel Jingles》**（CC0，真木琴旋律，12.4s）：已下载并做频谱 + 逐音分析，整段旋律里没有 0.4–1 秒内的三音上行琶音（前三音为同音重复后下行），无法裁出符合 chapter-done 规格的片段，未采用。
+- **Qvantor 各套 UI/成功音效包**（Freesound）：作者注明全部用 Chisper 合成器制作、无录音采样，未采用。
+- **Pixabay**：本次环境无法访问 pixabay.com（域名被策略屏蔽），未能打开页面核实许可与下载；如以后需要，可由用户在浏览器里手动下载 Pixabay Content License 的音效补入。
+
+### 2026-12-06 被替换掉的上一版（用户听后反馈"好闷"）
+
+- **jump-blip 旧版**：suspiciononline《MoCaSG_FXS03.mp3》（https://freesound.org/people/suspiciononline/sounds/49070/ ，CC0）——作者注明出自 Drumsynth 合成器程序；实测质心仅 1956Hz、高频占比 0.16，听感闷糊，已替换为玩具木琴实录单音。
+- **error-thud 旧版**：OtisJames《thud.wav》（https://freesound.org/people/OtisJames/sounds/215162/ ，CC0）——撞墙闷响实录；实测质心 1975Hz、高频占比 0.23，低频闷响、攻击感弱，已替换为响棒实录单次敲击。
+- **flow-tick 旧版**：lgnzimmsound《Toy Crank Tick Single》（https://freesound.org/people/lgnzimmsound/sounds/774640/ ，CC0）——玩具摇柄 tick 实录；频谱虽亮（质心 6493Hz）但峰值仅 0.032，音量上几乎听不见，已替换为 temple block 实录单次敲击。
