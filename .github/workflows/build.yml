@@ -1,0 +1,95 @@
+name: Build FlowReader
+
+# M0 验收：每次推送自动在三端打包安装包。
+# 本地 Linux 虚拟机因 libzstd 系统包冲突装不上 webkit2gtk，
+# 所以桌面端构建以 CI 为准；用户自己的 Windows/macOS 可直接跑 npm run tauri dev。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+            libgtk-3-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev \
+            libappindicator3-dev patchelf
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and bundle
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Android APK：本地沙箱的 Gradle 守护进程握手失败、打不出 APK，
+  # 所以 Android 安装包以 CI 为准。M1 已验证：Rust 交叉编译成功、
+  # Gradle 9.9.2 + AGP 9.5.2 + NDK 26.3.11579264 组合可用。
+  # 注意：本项目尚未 git init / 推远程，推上去之前此 job 不会跑。
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: temurin
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK 26.3.11579264
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "ndk;26.3.11579264"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Android debug APK
+        run: npm run tauri android build -- --debug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlowReader-debug-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

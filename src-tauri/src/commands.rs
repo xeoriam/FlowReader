@@ -1,0 +1,127 @@
+//! Tauri Commands：前后端接口。重活都在 flow-core 里，这里只做薄薄一层
+//! （路径解析、进度文件的读写）。
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+use flow_core::model::Document;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+/// 书架上的书。M1 只有一本内置样书（考研政治背诵笔记）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookInfo {
+    pub id: String,
+    pub title: String,
+    /// 标识内置样书时前端传给 load_document 的 source 值。
+    pub source: String,
+    pub total_chars: usize,
+    pub paragraph_count: usize,
+}
+
+pub const SAMPLE_BOOK_ID: &str = "politics-2027";
+pub const SAMPLE_FILE: &str = "考研政治核心背诵笔记-背诵部分.docx";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Progress {
+    pub book_id: String,
+    /// 当前行在全文切行后的下标（前端按行宽切分后对应）。
+    pub line_index: usize,
+    pub speed: f64,
+    pub updated_at: i64,
+}
+
+/// 解析 source 对应的文件路径：
+/// - "sample" / SAMPLE_BOOK_ID → 打包进 App 的样书；
+/// - 其他 → 当作绝对路径直接用。
+fn resolve_source(app: &AppHandle, source: &str) -> Result<PathBuf, String> {
+    if source == "sample" || source == SAMPLE_BOOK_ID {
+        let resource_dir = app
+            .path()
+            .resource_dir()
+            .map_err(|e| format!("取不到资源目录：{e}"))?;
+        // 资源文件在打包后的位置因平台/配置而异，逐个候选尝试。
+        let candidates = [
+            resource_dir.join("assets").join("samples").join(SAMPLE_FILE),
+            resource_dir.join("samples").join(SAMPLE_FILE),
+            resource_dir.join(SAMPLE_FILE),
+        ];
+        for c in candidates {
+            if c.exists() {
+                return Ok(c);
+            }
+        }
+        // 开发模式兜底：按项目相对路径找（cargo run / tauri dev 时）。
+        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("assets")
+            .join("samples")
+            .join(SAMPLE_FILE);
+        if dev.exists() {
+            return Ok(dev);
+        }
+        Err(format!(
+            "找不到内置样书 {}（已尝试资源目录与开发路径）",
+            SAMPLE_FILE
+        ))
+    } else {
+        let p = PathBuf::from(source);
+        if p.exists() {
+            Ok(p)
+        } else {
+            Err(format!("文件不存在：{source}"))
+        }
+    }
+}
+
+#[tauri::command]
+pub fn load_document(app: AppHandle, source: String) -> Result<Document, String> {
+    let path = resolve_source(&app, &source)?;
+    flow_core::parse_file(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_library() -> Vec<BookInfo> {
+    vec![BookInfo {
+        id: SAMPLE_BOOK_ID.to_string(),
+        title: "2027 考研政治核心背诵笔记".to_string(),
+        source: SAMPLE_BOOK_ID.to_string(),
+        // 由 flow-core 实测：2015 段、67,221 字（见 crates/flow-core 测试）。
+        total_chars: 67221,
+        paragraph_count: 2015,
+    }]
+}
+
+fn progress_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("取不到应用数据目录：{e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败：{e}"))?;
+    Ok(dir.join("progress.json"))
+}
+
+fn read_progress_map(app: &AppHandle) -> HashMap<String, Progress> {
+    let Ok(path) = progress_path(app) else {
+        return HashMap::new();
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn save_progress(app: AppHandle, progress: Progress) -> Result<(), String> {
+    let mut map = read_progress_map(&app);
+    map.insert(progress.book_id.clone(), progress);
+    let text = serde_json::to_string(&map).map_err(|e| format!("序列化进度失败：{e}"))?;
+    fs::write(progress_path(&app)?, text).map_err(|e| format!("写进度文件失败：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn load_progress(app: AppHandle, book_id: String) -> Option<Progress> {
+    read_progress_map(&app).remove(&book_id)
+}

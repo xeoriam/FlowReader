@@ -1,0 +1,236 @@
+<script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import { goto } from "$app/navigation";
+  import { onMount } from "svelte";
+  import { createMeasurer, wrapDocument } from "$lib/reader";
+  import { currentBook, currentDoc } from "$lib/store";
+  import type { BookInfo, Progress } from "$lib/types";
+
+  // M0：验证前后端是否调通（后端 greet 命令）
+  let backend = $state("连接中…");
+  let book: BookInfo | null = $state(null);
+  let progressPct = $state(0);
+  let progressLine = $state(0);
+  let totalLines = $state(0);
+
+  let speed = $state(1.2);
+  let noise = $state(true);
+  let font = $state("思源宋体");
+
+  onMount(async () => {
+    try {
+      backend = await invoke("greet", { name: "FlowReader" });
+    } catch {
+      backend = "后端未连接（网页预览模式）";
+    }
+    try {
+      const books = await invoke<BookInfo[]>("list_library");
+      book = books[0] ?? null;
+      if (book) {
+        currentBook.set(book);
+        const saved = await invoke<Progress | null>("load_progress", {
+          bookId: book.id,
+        }).catch(() => null);
+        const doc = await invoke("load_document", { source: book.id });
+        currentDoc.set(doc as never);
+        const measure = createMeasurer(22, '"Noto Serif SC", "Songti SC", serif');
+        const lines = wrapDocument(doc as never, measure, 640);
+        totalLines = lines.length;
+        if (saved) {
+          progressLine = saved.line_index;
+          speed = saved.speed || 1.2;
+          progressPct = Math.round(((saved.line_index + 1) / Math.max(1, totalLines)) * 100);
+        }
+      }
+    } catch {
+      /* 网页预览模式：没有后端时首页仍可展示骨架 */
+    }
+  });
+
+  function openReader() {
+    void goto("/reader?book=politics-2027");
+  }
+</script>
+
+<main class="page">
+  <header class="topbar">
+    <div class="brand"><span class="dot-active"></span> FlowReader</div>
+    <div class="topbar-sub">今日阅读 · 15 分钟目标</div>
+  </header>
+
+  <section class="grid">
+    <!-- 继续阅读：主卡片，占两列 -->
+    <article class="bento hero">
+      <p class="eyebrow">继续阅读</p>
+      <h1>{book?.title ?? "考研政治核心背诵笔记"}</h1>
+      <p class="muted">
+        {#if progressPct > 0}
+          已读 {progressPct}% · 第 {progressLine + 1} / {totalLines} 行
+        {:else}
+          {book ? `共 ${book.paragraph_count} 段 · 约 ${book.total_chars} 字` : "马原导论 · 第 3 条 / 共 5 条"}
+        {/if}
+      </p>
+      <div class="flow-preview">
+        <p class="line dim">马克思主义的基本立场：以人民为中心。</p>
+        <p class="line focus">马克思主义的基本方法：辩证唯物主义和历史唯物主义。</p>
+        <p class="line dim">马克思主义产生的条件：社会根源、阶级基础、直接理论来源。</p>
+      </div>
+      <button class="primary" onclick={openReader}>继续浮现阅读</button>
+    </article>
+
+    <!-- 倍速 -->
+    <article class="bento">
+      <p class="eyebrow">倍速</p>
+      <p class="big">{speed.toFixed(1)}×</p>
+      <input type="range" min="0.5" max="3" step="0.1" bind:value={speed} aria-label="倍速" />
+      <p class="muted">约 {Math.round(220 * speed)} 字 / 分钟</p>
+    </article>
+
+    <!-- 白噪音 -->
+    <article class="bento">
+      <p class="eyebrow">白噪音</p>
+      <p class="big">{noise ? "雨声 · 开" : "已关闭"}</p>
+      <button onclick={() => (noise = !noise)}>{noise ? "关闭" : "开启"}</button>
+    </article>
+
+    <!-- 字体 -->
+    <article class="bento">
+      <p class="eyebrow">字体</p>
+      <p class="big">{font}</p>
+      <div class="row">
+        <button onclick={() => (font = "思源宋体")}>思源宋体</button>
+        <button onclick={() => (font = "苹方")}>苹方</button>
+      </div>
+    </article>
+
+    <!-- 书架 -->
+    <article class="bento">
+      <p class="eyebrow">书架</p>
+      <p class="big">{book ? "1 本书" : "3 本书"}</p>
+      <p class="muted">{book?.title ?? "考研政治背诵笔记 · 考研英语阅读话题 · 生化能量代谢"}</p>
+    </article>
+
+    <!-- 后端连接状态（M0 验证用） -->
+    <article class="bento">
+      <p class="eyebrow">后端状态</p>
+      <p class="muted">{backend}</p>
+    </article>
+  </section>
+</main>
+
+<style>
+  .page {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 24px;
+  }
+
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 8px 4px 20px;
+  }
+
+  .brand {
+    font-size: 20px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .topbar-sub {
+    color: var(--text-2);
+    font-size: 14px;
+  }
+
+  /* Bento 网格：桌面端 3 列，窄屏（竖屏）自动 1 列 */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--gap);
+  }
+
+  .hero {
+    grid-column: span 2;
+  }
+
+  @media (max-width: 720px) {
+    .grid {
+      grid-template-columns: 1fr;
+    }
+    .hero {
+      grid-column: span 1;
+    }
+  }
+
+  .eyebrow {
+    color: var(--text-3);
+    font-size: 13px;
+    margin: 0 0 8px;
+  }
+
+  h1 {
+    font-size: 22px;
+    margin: 0 0 4px;
+  }
+
+  .big {
+    font-size: 28px;
+    font-weight: 700;
+    margin: 4px 0 8px;
+  }
+
+  .muted {
+    color: var(--text-2);
+    font-size: 14px;
+    margin: 4px 0;
+  }
+
+  .row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* 流动阅读预览：焦点行橙色指示 + 淡入 */
+  .flow-preview {
+    background: var(--surface-2);
+    border-radius: var(--radius-md);
+    padding: 16px;
+    margin: 16px 0;
+  }
+
+  .line {
+    margin: 6px 0;
+    transition: opacity 0.3s ease;
+  }
+
+  .line.dim {
+    opacity: 0.45;
+  }
+
+  .line.focus {
+    font-weight: 600;
+    border-left: 3px solid var(--accent);
+    padding-left: 10px;
+    animation: rise 0.3s ease;
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+</style>

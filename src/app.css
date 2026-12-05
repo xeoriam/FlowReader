@@ -1,0 +1,94 @@
+/* FlowReader 设计语言：Clean Light & Bento Grid
+ * 纯白无界功能风：大幅削减分割线与重阴影，改用浅灰/纯白的微弱明度差
+ * （Surface Elevation）区分层级；信息模块用圆角“便当盒”卡片承载；
+ * 仅用一抹高饱和亮色（橙）提示当前激活状态。 */
+
+:root {
+  /* 底色与表面：纯白底 + 两级微弱明度差，不用描边、不用重阴影 */
+  --bg: #ffffff;
+  --surface-1: #f7f7f5; /* 一级表面：卡片 */
+  --surface-2: #efefec; /* 二级表面：卡片内的嵌套区、输入框 */
+  --surface-3: #e7e7e3; /* 三级表面：按下态、滑块轨道 */
+
+  /* 文字 */
+  --text: #1a1a18;
+  --text-2: #6b6b66; /* 次要文字 */
+  --text-3: #a3a3a0; /* 占位/辅助文字 */
+
+  /* 唯一强调色：高饱和橙，只用于激活态 */
+  --accent: #ff5c00;
+  --accent-soft: #fff1e8; /* 激活态的浅底 */
+  --accent-text: #ff5c00;
+
+  /* 圆角与间距 */
+  --radius-lg: 24px; /* 大卡片 */
+  --radius-md: 18px; /* 小卡片 */
+  --radius-sm: 12px; /* 控件 */
+  --gap: 16px;
+
+  /* 字体 */
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-reading: "Noto Serif SC", "Songti SC", serif;
+
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text);
+  background-color: var(--bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+}
+
+/* Bento 卡片：无描边、无阴影，只靠表面明度差区分 */
+.bento {
+  background: var(--surface-1);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+}
+
+.bento--nested {
+  background: var(--surface-2);
+  border-radius: var(--radius-md);
+}
+
+/* 激活态：只用橙色点缀，不整块变色 */
+.is-active {
+  color: var(--accent-text);
+}
+
+.dot-active {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: inline-block;
+}
+
+button {
+  font: inherit;
+  border: none;
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 8px 16px;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+button.primary:hover {
+  opacity: 0.9;
+}
