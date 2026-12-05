@@ -11,6 +11,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  # onnxruntime-node 在 Linux/x64 上会去 GitHub Release 下 CUDA 二进制（1.21.0 的地址已 404），
+  # 本应用用不到 CUDA EP，直接跳过，否则 npm ci 直接失败。
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
 jobs:
   build:
     strategy:
