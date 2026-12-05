@@ -4,10 +4,10 @@
 
   let { onDone }: { onDone: () => void } = $props();
 
-  // 开屏时间线（总计约 1 秒）：
-  // in（0–320ms）：小猫 + 字标淡入浮现
+  // 开屏时间线（总计约 1 秒）——像素小窗：
+  // in（0–320ms）：小窗从小浮现（0.9→1）
   // hold（320–680ms）：停留，小猫轻轻"呼吸"，橙色细线长出
-  // out（680–1010ms）：内容淡出上浮，两边白板像拉幕一样向左右滑开，露出首页
+  // out（680–1010ms）：小窗像被拉开一样向外放大到全屏，边框淡去，露出首页
   let phase = $state<"in" | "hold" | "out">("in");
   let night = $state(false);
   let done = false;
@@ -29,7 +29,7 @@
   function skip() {
     if (phase === "out" || done) return;
     phase = "out";
-    later(finish, 320);
+    later(finish, 340);
   }
 
   onMount(() => {
@@ -70,11 +70,21 @@
   onclick={skip}
   role="presentation"
 >
-  <div class="panel left" aria-hidden="true"></div>
-  <div class="panel right" aria-hidden="true"></div>
   <div class="content">
-    <img class="kitten" src="/splash-kitten.png" alt="FlowReader 暹罗小猫" draggable="false" />
-    <div class="wordmark">FlowReader<span class="dot">.</span></div>
+    <div class="window" aria-label="FlowReader">
+      <div class="titlebar">
+        <span class="title">FlowReader</span>
+        <span class="dots" aria-hidden="true">
+          <i class="dot orange"></i>
+          <i class="dot"></i>
+          <i class="dot"></i>
+        </span>
+      </div>
+      <div class="glass">
+        <img class="kitten" src="/splash-kitten.png" alt="FlowReader 暹罗小猫" draggable="false" />
+      </div>
+    </div>
+    <div class="tagline">浮现阅读 · 免手翻</div>
     <div class="rule" aria-hidden="true"></div>
   </div>
 </div>
@@ -86,33 +96,19 @@
     z-index: 999;
     overflow: hidden;
     cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .panel {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 50.5%;
     background: #ffffff;
-    transition: transform 0.32s cubic-bezier(0.7, 0, 0.84, 0);
-    will-change: transform;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.33s ease;
   }
-  .panel.left {
-    left: 0;
-  }
-  .panel.right {
-    right: 0;
-  }
-  .splash.night .panel {
+  .splash.night {
     background: #f5efe0;
   }
-  /* 拉开：左右两块白板向两边滑走 */
-  .splash.phase-out .panel.left {
-    transform: translateX(-101%);
+  /* 拉开时白幕也一起淡去，首页从小窗后透出来 */
+  .splash.phase-out {
+    background-color: transparent;
   }
-  .splash.phase-out .panel.right {
-    transform: translateX(101%);
+  .splash.night.phase-out {
+    background-color: transparent;
   }
 
   .content {
@@ -122,30 +118,65 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 14px;
-    transition:
-      opacity 0.2s ease-in,
-      transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: opacity, transform;
-  }
-  .splash.phase-in .content {
-    opacity: 0;
-    transform: translateY(10px) scale(0.94);
-  }
-  .splash.phase-hold .content {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  .splash.phase-out .content {
-    opacity: 0;
-    transform: translateY(-8px) scale(1.05);
-    transition:
-      opacity 0.2s ease-in,
-      transform 0.2s ease-in;
+    gap: 16px;
   }
 
+  /* —— 像素小窗 —— */
+  .window {
+    width: min(68vw, 280px);
+    background: #ffffff;
+    border: 3px solid #2b2b2b;
+    box-shadow: 8px 8px 0 rgba(43, 43, 43, 0.12);
+    transform-origin: center center;
+    transition:
+      transform 0.33s cubic-bezier(0.7, 0, 0.84, 0),
+      opacity 0.25s ease-in;
+    will-change: transform, opacity;
+  }
+  .splash.night .window {
+    background: #fffdf6;
+  }
+  .titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 30px;
+    padding: 0 10px;
+    background: #f7f7f5;
+    border-bottom: 3px solid #2b2b2b;
+  }
+  .splash.night .titlebar {
+    background: #efe8d8;
+  }
+  .title {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #2b2b2b;
+  }
+  .dots {
+    display: flex;
+    gap: 5px;
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    background: #e7e7e3;
+    border: 2px solid #2b2b2b;
+  }
+  .dot.orange {
+    background: #ff7a45;
+  }
+  .glass {
+    padding: 10px;
+    background: #ffffff;
+  }
+  .splash.night .glass {
+    background: #fffdf6;
+  }
   .kitten {
-    width: min(46vw, 240px);
+    display: block;
+    width: 100%;
     height: auto;
     image-rendering: pixelated;
     user-select: none;
@@ -166,17 +197,15 @@
     }
   }
 
-  .wordmark {
-    font-size: 26px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    color: #222222;
+  .tagline {
+    font-size: 13px;
+    letter-spacing: 0.28em;
+    color: #8a8a84;
+    text-indent: 0.28em;
+    transition: opacity 0.2s ease-in;
   }
-  .splash.night .wordmark {
-    color: #3a3128;
-  }
-  .wordmark .dot {
-    color: #ff7a45;
+  .splash.night .tagline {
+    color: #9a8f7a;
   }
 
   .rule {
@@ -184,16 +213,45 @@
     height: 2px;
     border-radius: 2px;
     background: #ff7a45;
-    transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+    transition:
+      width 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.2s ease-in;
   }
   .splash.phase-hold .rule,
   .splash.phase-out .rule {
     width: 56px;
   }
 
+  /* —— 各阶段 —— */
+  .splash.phase-in .window {
+    opacity: 0;
+    transform: translateY(10px) scale(0.9);
+  }
+  .splash.phase-in .tagline,
+  .splash.phase-in .rule {
+    opacity: 0;
+  }
+  .splash.phase-hold .window {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  .splash.phase-hold .tagline,
+  .splash.phase-hold .rule {
+    opacity: 1;
+  }
+  /* 拉开：小窗向外放大到全屏，边框随之淡去，露出首页 */
+  .splash.phase-out .window {
+    opacity: 0;
+    transform: translateY(0) scale(2.6);
+  }
+  .splash.phase-out .tagline,
+  .splash.phase-out .rule {
+    opacity: 0;
+  }
+
   @media (prefers-reduced-motion: reduce) {
-    .panel,
-    .content,
+    .window,
+    .tagline,
     .rule {
       transition-duration: 0.15s;
     }
