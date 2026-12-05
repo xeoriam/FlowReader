@@ -69,6 +69,7 @@
 | error-thud.mp3 | 出错，0.130s，2,565 字节 | https://freesound.org/people/Sadiquecat/sounds/791105/ （Claves - NT5 and SM58 dual mono） | Sadiquecat | CC0 1.0 | 原文件 WAV 36.68s；Gewa 响棒实录（Tascam FR-AV2 + Rode NT5 / SM58），取 5.05s 处单次敲击、末 30ms 淡出；质心 4238Hz、高频占比 0.65（旧版 1975Hz / 0.23）。2026-12-06 替换：用户反馈上一版太闷 |
 | flow-tick.mp3 | 逐行 tick（默认关），0.080s，1,677 字节 | https://freesound.org/people/Sadiquecat/sounds/742279/ （Ashboy34 - Temple block - Lunarlander 1969；原录音 https://freesound.org/people/ashboy34/sounds/544881/ ） | Sadiquecat（原录音 ashboy34） | CC0 1.0 | 原文件 WAV 1.21s；空心木块（硬塑 temple block）单次敲击实录，取开头 0.08s、末 30ms 淡出；峰值 1.00（旧版仅 0.032，几乎听不见）。2026-12-06 替换：用户反馈上一版太闷 |
 | kitten-meow.mp3 | 开屏小猫叫，0.507s，5,448 字节 | https://freesound.org/people/Ineedfreesoundeffectspls/sounds/877613/ （tiny meow） | Ineedfreesoundeffectspls | CC0 1.0 | 原文件 WAV 0.507s；小猫咪单声"喵"实录，原样使用。2026-12-06 加入：用户想要开屏视频里有真实可爱小猫叫声；先用于开屏演示视频，如用户喜欢可再接到 App 开屏里 |
+| window-creak.mp3 | 开窗木头咯吱声，0.8s，8,757 字节 | https://freesound.org/people/Alpaca_Audio/sounds/806587/ （wooden door creak8） | Alpaca_Audio | CC0 1.0 | 原文件 WAV 2.11s；老木门连续咯吱实录（"poor man's foley"），取 0.17–0.97s 一段、首 20ms 淡入、末 150ms 淡出。2026-12-06 加入：用户想要开屏窗户打开时有咯吱声 |
 
 **许可全文**：CC0 1.0 Universal，https://creativecommons.org/publicdomain/zero/1.0/
 
