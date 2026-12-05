@@ -1,0 +1,7 @@
+{
+  "default": "flowreader-icon-1024.png",
+  "bg_color": "#ffffff",
+  "android_fg": "flowreader-icon-fg.png",
+  "android_bg": "flowreader-icon-bg.png",
+  "android_fg_scale": 85
+}
