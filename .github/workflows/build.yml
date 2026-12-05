@@ -21,6 +21,8 @@ env:
 jobs:
   android:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -65,3 +67,17 @@ jobs:
           # tauri android build --apk 产出的是 universal 包
           path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           if-no-files-found: error
+
+      - name: Publish APK to Release
+        # Artifacts 只能登录后下载；放到 Release 里，不登录也能直接下。
+        # 滚动发布：每次 push main 都更新同一个 debug-latest 预发布。
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-latest
+          name: FlowReader 调试版（最新）
+          prerelease: true
+          files: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          body: |
+            自动构建的调试版 APK，每次推送到 main 分支后更新。
+            提交：${{ github.sha }}
