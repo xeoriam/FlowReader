@@ -1,8 +1,10 @@
 name: Build FlowReader
 
-# M0 验收：每次推送自动在三端打包安装包。
-# 本地 Linux 虚拟机因 libzstd 系统包冲突装不上 webkit2gtk，
-# 所以桌面端构建以 CI 为准；用户自己的 Windows/macOS 可直接跑 npm run tauri dev。
+# FlowReader 当前只有 Android 版本（桌面端 UI 尚未设计），
+# 所以 CI 只负责打 Android debug APK；桌面端可用
+# `npm run tauri dev` / `npm run tauri build` 在本地自行构建。
+#
+# 注意：setup-android 必须用 v4 —— v3 会去装官方已移除的 "tools" 包而失败。
 
 on:
   push:
@@ -12,50 +14,11 @@ on:
   workflow_dispatch:
 
 env:
-  # onnxruntime-node 在 Linux/x64 上会去 GitHub Release 下 CUDA 二进制（1.21.0 的地址已 404），
-  # 本应用用不到 CUDA EP，直接跳过，否则 npm ci 直接失败。
+  # onnxruntime-node 在 Linux/x64 上会去 GitHub Release 下 CUDA 二进制（v1.21.0 地址已 404），
+  # 本应用用不到 CUDA EP，跳过即可避免 npm ci 直接失败。
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [macos-latest, ubuntu-22.04, windows-latest]
-    runs-on: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
-            libgtk-3-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev \
-            patchelf
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build and bundle
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  # Android APK：本地沙箱的 Gradle 守护进程握手失败、打不出 APK，
-  # 所以 Android 安装包以 CI 为准。M1 已验证：Rust 交叉编译成功、
-  # Gradle 9.9.2 + AGP 9.5.2 + NDK 26.3.11579264 组合可用。
-  # 注意：Android 安装包以 CI 为准（本地 Gradle 守护进程握手不稳定）。
-  # setup-android 必须用 v4：v3 会去装已被官方移除的 "tools" 包而失败。
   android:
     runs-on: ubuntu-latest
     steps:

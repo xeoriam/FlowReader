@@ -53,7 +53,7 @@
 | 阅读核心 | Rust crate `crates/flow-core`：段落流模型、节拍器、TXT/MD/DOCX 导入、自动分章 |
 | 朗读 | kokoro-js（英文）+ piper-plus（中文），Web Audio |
 | 氛围音 | Web Audio + Cache Storage 缓存的 CC0 MP3 |
-| CI | GitHub Actions：Windows/macOS/Linux 三端打包 + Android debug APK |
+| CI | GitHub Actions：自动打 Android debug APK |
 
 ## 目录结构
 
@@ -66,7 +66,7 @@ flowreader/
 ├── src-tauri/               # Tauri 配置、Rust commands、Android 工程、图标
 ├── scripts/                 # 切分器/推进器 Node 测试、piper wasm 拷贝、Android 环境脚本
 ├── static/                  # 氛围音 mp3、piper 资源（piper 目录不入库，构建前自动拷贝）
-├── .github/workflows/       # build.yml：三端 + Android 打包
+├── .github/workflows/       # build.yml：Android APK 打包
 └── *.md                     # 产品定位、各版本修改方案、M0 准备记录
 ```
 
@@ -95,7 +95,7 @@ npm run tauri build            # 产出桌面安装包
 npm run tauri android build -- --debug   # 产出 debug APK
 ```
 
-`npm run prebuild` 会把 piper 的 wasm 资源拷贝到 `static/piper/`（该目录不入库）。跨平台安装包由 `.github/workflows/build.yml` 在 GitHub Actions 上构建，推送 `main` 自动触发。
+`npm run prebuild` 会把 piper 的 wasm 资源拷贝到 `static/piper/`（该目录不入库）。推送 `main` 后 `.github/workflows/build.yml` 会在 GitHub Actions 上自动打 Android debug APK，产物在该次运行页面的 Artifacts 里下载；桌面端安装包需本地执行 `npm run tauri build`。
 
 ## 测试
 
