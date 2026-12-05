@@ -20,10 +20,11 @@
   } from "$lib/reader";
   import { AMBIENCE_DEFS, AmbienceMixer, type AmbienceId } from "$lib/ambience";
   import { VOICE_OPTIONS, VoiceTts, type LoadProgress, type TtsDiagnostics, type TtsLang } from "$lib/tts";
+  import { applyNightTheme, getNightAuto, resolveNight, setNightAuto, setNightManual } from "$lib/night";
   import Icon from "$lib/Icon.svelte";
   import Slider from "$lib/Slider.svelte";
   import type { IconName } from "$lib/icons";
-  import type { FlowDocument, ReaderLine, ReviewNode } from "$lib/types";
+  import type { FlowDocument, NodeState, ReaderLine, ReviewNode } from "$lib/types";
 
   // ---------- 字体选项（v2 §2.2：收进一个按钮格子，功能不减） ----------
   const FONTS = [
@@ -97,6 +98,7 @@
   let nodeNames = $state<Record<string, string>>({});
   let nodeDeleted = $state<string[]>([]);
   let renamingNode = $state<string | null>(null);
+  let nodeFileInput: HTMLInputElement | null = $state(null);
 
   // v3 §3：底部栏收起态（只留一行最小控制条）
   let dockOpen = $state(true);
@@ -113,7 +115,6 @@
   let minPlaying = $state(false);
   let charStream: CharStream | null = $state(null);
   let charIndex = $state(0);
-  let wasPlaying = $state(false);
   let orbPos = $state({ x: 0, y: 0 });
   let orbPlaced = $state(false);
   let orbMenuOpen = $state(false);
@@ -121,6 +122,29 @@
   let minLineW = $state(0);
   let minCharW = $state(0);
   let stripStepMs = $state(200);
+
+  // v4.2 §1：简约模式朗读跟读——TTS 继续播放，焦点与传送带同步。
+  // 最小循环代际：切段/暂停时旧循环立即失效。
+  let minTtsToken = 0;
+  let minStepTimer: ReturnType<typeof setInterval> | null = null;
+  let minSegStartIdx = 0;
+  let minSegCum: number[] = [];
+  let minSegStartMs = 0;
+  let minSegAudioMs = -1;
+  let minSegAudioAt = 0;
+
+  // v4.2 §3：睡眠定时（分钟档 + 读完本章停）。
+  type SleepChoice =
+    | { kind: "minutes"; minutes: number; endsAt: number }
+    | { kind: "chapter" };
+  let sleepTimer = $state<SleepChoice | null>(null);
+  let sleepLeftSecs = $state(0);
+  let sleepTickTimer: ReturnType<typeof setInterval> | null = null;
+  let timerPopOpen = $state(false);
+
+  // v4.2 §4：夜间护眼模式（字体面板里开关；手动优先于自动）。
+  let night = $state(false);
+  let nightAuto = $state(false);
 
   // 播放循环代际：暂停/切行时旧循环立即失效。
   let playToken = 0;
@@ -205,8 +229,36 @@
     ).length,
   );
 
+  // 已删除的节点（软删除，可恢复）。
+  const deletedNodes = $derived(
+    ((doc as FlowDocument | null)?.nodes ?? []).filter((n) =>
+      nodeDeleted.includes(n.id),
+    ),
+  );
+
+  // 睡眠定时剩余显示（v4.2 §3）。
+  const sleepLeftText = $derived.by(() => {
+    if (!sleepTimer) return "";
+    if (sleepTimer.kind === "chapter") return "读完本章停";
+    const s = sleepLeftSecs;
+    if (s >= 60) return `剩余 ${Math.ceil(s / 60)} 分钟`;
+    return `剩余 00:${String(s).padStart(2, "0")}`;
+  });
+
   // 简约模式：单行传送带的字符窗口（焦点前后各一段，避免整章几万个 span）。
   const minFontSize = $derived(fontSize + (orientation === "landscape" ? 10 : 4));
+
+  // 简约模式当前段位（悬浮球菜单里显示）：第 X/Y 段。
+  const minParaPos = $derived.by(() => {
+    if (!charStream) return { pos: 0, total: 0 };
+    const para = charStream.paraOf[Math.min(charIndex, charStream.paraOf.length - 1)] ?? 0;
+    const ch = currentChapter;
+    if (!ch) return { pos: 0, total: 0 };
+    return {
+      pos: para - ch.start_para + 1,
+      total: ch.end_para - ch.start_para + 1,
+    };
+  });
   const minWin = $derived.by(() => {
     if (!charStream) return { start: 0, chars: [] as string[] };
     const start = Math.max(0, charIndex - 80);
@@ -270,6 +322,15 @@
     return new Promise<void>((r) => setTimeout(r, ms));
   }
 
+  // v4.2 §2：回顾节点用户态（改名/软删除）——随进度保存。
+  function nodeStateList(): NodeState[] {
+    return ((doc as FlowDocument | null)?.nodes ?? []).map((n) => ({
+      id: n.id,
+      custom_name: nodeNames[n.id] ?? null,
+      deleted: nodeDeleted.includes(n.id),
+    }));
+  }
+
   async function saveProgress() {
     try {
       await invoke("save_progress", {
@@ -278,6 +339,7 @@
           line_index: index,
           speed,
           ambience: amb.getState(),
+          nodes: nodeStateList(),
           updated_at: Math.floor(Date.now() / 1000),
         },
       });
@@ -347,6 +409,8 @@
   }
 
   function restartLoop() {
+    // v4.2 §1：简约模式下普通循环不跑（简约有自己的 TTS 循环），避免双路出声。
+    if (minimal) return;
     const token = ++playToken;
     if (playing) void playLoop(token);
   }
@@ -490,7 +554,175 @@
     if (playing) restartLoop();
   }
 
-  // ---------- 简约模式（v2 §4 + v3 §4：严格单行传送带，横竖屏都适配） ----------
+  // ---------- 回顾节点：改名 / 软删除 / 恢复 / 导出 / 导入（v4.2 §2） ----------
+  function renameNode(id: string, name: string) {
+    nodeNames = { ...nodeNames, [id]: name };
+    void saveProgress();
+  }
+
+  function deleteNode(id: string) {
+    if (!nodeDeleted.includes(id)) {
+      nodeDeleted = [...nodeDeleted, id];
+      void saveProgress();
+      showToast("节点已删除，可在下方恢复");
+    }
+  }
+
+  function restoreNode(id: string) {
+    nodeDeleted = nodeDeleted.filter((x) => x !== id);
+    void saveProgress();
+    showToast("节点已恢复");
+  }
+
+  /** 导出节点为 JSON 文件（换设备导入用）。 */
+  function exportNodes() {
+    if (!doc) return;
+    const payload = {
+      app: "FlowReader",
+      version: 1,
+      book_id: bookId,
+      title: bookTitle,
+      exported_at: new Date().toISOString(),
+      nodes: nodeStateList().map((s) => {
+        const n = doc!.nodes.find((x) => x.id === s.id)!;
+        return {
+          ...s,
+          chapter: n.chapter,
+          title: n.title,
+          summary: n.summary,
+          para_index: n.para_index,
+          kind: n.kind,
+        };
+      }),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `flowreader-nodes-${bookId}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("节点已导出为 JSON");
+  }
+
+  /** 导入节点 JSON：按 id 合并改名/删除态，不在本书中的跳过并告知。 */
+  async function importNodesFile(file: File) {
+    try {
+      const data = JSON.parse(await file.text());
+      const arr = Array.isArray(data?.nodes) ? data.nodes : null;
+      if (!arr) {
+        showToast("导入失败：文件格式不对");
+        return;
+      }
+      let applied = 0;
+      let skipped = 0;
+      const names = { ...nodeNames };
+      const deleted = [...nodeDeleted];
+      for (const item of arr) {
+        if (!item || typeof item.id !== "string") {
+          skipped++;
+          continue;
+        }
+        if (!doc?.nodes.some((n) => n.id === item.id)) {
+          skipped++;
+          continue;
+        }
+        if (typeof item.custom_name === "string" && item.custom_name.trim()) {
+          names[item.id] = item.custom_name.trim();
+        }
+        if (item.deleted === true && !deleted.includes(item.id)) {
+          deleted.push(item.id);
+        }
+        if (item.deleted === false) {
+          const i = deleted.indexOf(item.id);
+          if (i >= 0) deleted.splice(i, 1);
+        }
+        applied++;
+      }
+      nodeNames = names;
+      nodeDeleted = deleted;
+      void saveProgress();
+      showToast(
+        `已导入 ${applied} 个节点${skipped ? `，${skipped} 个不在本书中已跳过` : ""}`,
+      );
+    } catch {
+      showToast("导入失败：文件解析出错");
+    }
+  }
+
+  // ---------- 睡眠定时 + 锁屏控制（v4.2 §3） ----------
+  function ensureSleepTick() {
+    if (sleepTickTimer) return;
+    sleepTickTimer = setInterval(() => {
+      if (!sleepTimer) return;
+      if (sleepTimer.kind === "minutes") {
+        sleepLeftSecs = Math.max(0, Math.ceil((sleepTimer.endsAt - Date.now()) / 1000));
+        if (sleepLeftSecs <= 0) fireSleepTimer();
+      } else {
+        // 读完本章停：当前段落超过本章末段（简约模式按字符流段落算）。
+        const para = minimal
+          ? (charStream?.paraOf[Math.min(charIndex, (charStream?.paraOf.length ?? 1) - 1)] ?? currentPara)
+          : currentPara;
+        if (currentChapter && para > currentChapter.end_para) fireSleepTimer();
+      }
+    }, 1000);
+  }
+
+  function startSleepTimer(minutes: number) {
+    sleepTimer = { kind: "minutes", minutes, endsAt: Date.now() + minutes * 60000 };
+    sleepLeftSecs = minutes * 60;
+    timerPopOpen = false;
+    ensureSleepTick();
+    showToast(`已设置 ${minutes} 分钟后停止`);
+  }
+
+  function startChapterTimer() {
+    sleepTimer = { kind: "chapter" };
+    timerPopOpen = false;
+    ensureSleepTick();
+    showToast("读完本章后停止");
+  }
+
+  function cancelSleepTimer() {
+    sleepTimer = null;
+    sleepLeftSecs = 0;
+    timerPopOpen = false;
+    showToast("已取消定时");
+  }
+
+  /** 定时到点：朗读停、流动停、氛围音淡出停止，进度已保存。 */
+  function fireSleepTimer() {
+    if (!sleepTimer) return;
+    sleepTimer = null;
+    sleepLeftSecs = 0;
+    if (minimal) setMinPlaying(false);
+    else setPlaying(false);
+    amb.fadeOutStop(1500);
+    showToast("已定时停止，明天继续");
+    void saveProgress();
+  }
+
+  // ---------- 夜间护眼模式（v4.2 §4） ----------
+  function toggleNight() {
+    night = setNightManual(!night);
+    nightAuto = getNightAuto();
+    showToast(night ? "夜间模式已开" : "夜间模式已关");
+  }
+
+  function toggleNightAuto() {
+    nightAuto = !nightAuto;
+    night = setNightAuto(nightAuto);
+    showToast(
+      nightAuto
+        ? "已开启按时间自动切换（22:00–07:00）"
+        : "已关闭自动切换",
+    );
+  }
+
+  // ---------- 简约模式（v2 §4 + v3 §4：严格单行传送带，横竖屏都适配）
+  //   v4.2 §1：进入简约不再暂停朗读，TTS 继续播放、焦点与传送带同步。 ----------
   function enterMinimal() {
     if (!doc) return;
     const ch = currentChapter;
@@ -507,13 +739,15 @@
       ci = i;
     }
     charIndex = ci;
-    wasPlaying = playing;
-    if (playing) setPlaying(false);
+    // 停掉普通循环，但保留播放态，改走简约 TTS 循环（不静默、不丢位置）。
+    playToken++;
+    voice.stop();
+    focusStepper.stop();
     minimal = true;
-    minPlaying = wasPlaying;
+    minPlaying = playing;
     orbMenuOpen = false;
     void tick().then(measureMinimal);
-    if (minPlaying) scheduleChar();
+    if (minPlaying) startMinimalPlayback();
   }
 
   function clearCharTimer() {
@@ -541,22 +775,172 @@
     }, delay);
   }
 
+  /** 某段落在字符流中的 [start, end) 区间；段落为空或不在流中时 start 为 -1。 */
+  function charParaRange(para: number): { start: number; end: number } {
+    if (!charStream) return { start: -1, end: -1 };
+    let start = -1;
+    let end = -1;
+    for (let i = 0; i < charStream.paraOf.length; i++) {
+      if (charStream.paraOf[i] === para) {
+        if (start < 0) start = i;
+        end = i + 1;
+      } else if (start >= 0) {
+        break;
+      }
+    }
+    return { start, end };
+  }
+
+  function stopMinStepper() {
+    if (minStepTimer) {
+      clearInterval(minStepTimer);
+      minStepTimer = null;
+    }
+  }
+
+  /**
+   * 简约 TTS 的逐字推进：40ms 一步，charIndex 一次只向目标走一个字。
+   * 目标由音频进度（onTime，有则优先）或墙钟估算得出，绝不跳字。
+   */
+  function startMinStepper() {
+    stopMinStepper();
+    minStepTimer = setInterval(() => {
+      if (!charStream || !minPlaying) return;
+      const now = performance.now();
+      const elapsed =
+        minSegAudioMs >= 0 && now - minSegAudioAt < 800
+          ? minSegAudioMs
+          : now - minSegStartMs;
+      let target = minSegStartIdx;
+      while (
+        target - minSegStartIdx < minSegCum.length &&
+        minSegCum[target - minSegStartIdx] <= elapsed
+      ) {
+        target++;
+      }
+      target = Math.min(target, minSegStartIdx + Math.max(0, minSegCum.length - 1));
+      if (charIndex < target) charIndex = Math.min(charIndex + 1, target);
+    }, 40);
+  }
+
+  /** 简约模式朗读循环：逐段朗读，焦点与传送带同步；播完一段进下一段。 */
+  async function minSpeakLoop(token: number) {
+    while (minimal && minPlaying && token === minTtsToken && charStream) {
+      const para = charStream.paraOf[Math.min(charIndex, charStream.paraOf.length - 1)] ?? 0;
+      const range = charParaRange(para);
+      if (range.start < 0) {
+        charIndex = Math.min(charIndex + 1, charStream.text.length - 1);
+        continue;
+      }
+      const startIdx = Math.max(charIndex, range.start);
+      const text = charStream.text.slice(startIdx, range.end);
+      if (!text.trim()) {
+        charIndex = range.end;
+        if (range.end >= charStream.text.length) break;
+        continue;
+      }
+      // 本段逐字累计停留（供推进器按音频/墙钟进度换算目标位置）。
+      minSegStartIdx = startIdx;
+      minSegCum = [];
+      let acc = 0;
+      for (const ch of text) {
+        acc += charDelayMs(ch, DEFAULT_WPM, speed);
+        minSegCum.push(acc);
+      }
+      minSegStartMs = performance.now();
+      minSegAudioMs = -1;
+      startMinStepper();
+      const res = await voice.speak(text, speed, {
+        onTime: (elapsed) => {
+          minSegAudioMs = elapsed * 1000;
+          minSegAudioAt = performance.now();
+        },
+      });
+      stopMinStepper();
+      if (token !== minTtsToken || !minimal || !minPlaying) return;
+      if (!res.ok) {
+        // 朗读失败：用节拍器走完本段（焦点照常滑动），不静默快进。
+        const totalMs = minSegCum.length ? minSegCum[minSegCum.length - 1] : 1000;
+        minSegStartMs = performance.now();
+        minSegAudioMs = -1;
+        startMinStepper();
+        await sleep(totalMs);
+        stopMinStepper();
+        if (token !== minTtsToken || !minimal || !minPlaying) return;
+      }
+      charIndex = range.end;
+      if (range.end >= charStream.text.length) break;
+    }
+    if (minimal && minPlaying && token === minTtsToken) {
+      setMinPlaying(false);
+      showToast("本章读完");
+    }
+  }
+
+  /** 启动简约模式播放：朗读开走 TTS 循环，关走节拍器传送带。 */
+  function startMinimalPlayback() {
+    clearCharTimer();
+    stopMinStepper();
+    if (!minimal || !charStream) return;
+    if (ttsOn) {
+      const token = ++minTtsToken;
+      void minSpeakLoop(token);
+    } else {
+      scheduleChar();
+    }
+  }
+
+  function restartMinimalPlayback() {
+    minTtsToken++;
+    voice.stop();
+    startMinimalPlayback();
+  }
+
   function setMinPlaying(v: boolean) {
     minPlaying = v;
     clearCharTimer();
-    if (v) scheduleChar();
+    stopMinStepper();
+    if (!v) {
+      minTtsToken++;
+      voice.stop();
+      return;
+    }
+    startMinimalPlayback();
+  }
+
+  /** 简约模式内跳段（锁屏上一段/下一段用）：落到目标段起点，播放中则重启循环。 */
+  function minJumpPara(delta: number) {
+    if (!charStream || !doc) return;
+    const cur = charStream.paraOf[Math.min(charIndex, charStream.paraOf.length - 1)] ?? 0;
+    const range = charParaRange(cur + delta);
+    if (range.start < 0) return;
+    charIndex = range.start;
+    if (minPlaying) restartMinimalPlayback();
+  }
+
+  /** 简约模式内朗读开关：切开关后重启本模式的播放循环。 */
+  function toggleTtsMinimal() {
+    toggleTts();
+    if (minimal && minPlaying) restartMinimalPlayback();
   }
 
   function exitMinimal() {
     clearCharTimer();
+    stopMinStepper();
+    const resume = minPlaying;
     minPlaying = false;
+    minTtsToken++;
+    voice.stop();
     minimal = false;
     orbMenuOpen = false;
+    // 回到普通视图：按简约末位置对齐段落，播放态与进简约前一致。
+    playing = resume;
     if (charStream) {
       const para = charStream.paraOf[Math.min(charIndex, charStream.paraOf.length - 1)] ?? currentPara;
       jumpToPara(para);
+    } else if (!resume) {
+      setPlaying(false);
     }
-    if (wasPlaying) setPlaying(true);
   }
 
   // ---------- 通用拖动：返回 pointerdown 处理函数，区分点按与拖动 ----------
@@ -619,6 +1003,7 @@
       },
       (moved) => {
         if (!moved) setMinPlaying(!minPlaying);
+        else if (minPlaying) restartMinimalPlayback();
       },
     )(e);
   }
@@ -629,18 +1014,68 @@
     const t = e.target as HTMLElement;
     if (
       t.closest(
-        ".controls, .dock, .drawer, .font-pop, .orb-menu, .topbar, .toast, .backdrop",
+        ".controls, .dock, .drawer, .font-pop, .timer-pop, .orb-menu, .topbar, .toast, .backdrop",
       )
     ) {
       return;
     }
     dockOpen = false;
     fontPanelOpen = false;
+    timerPopOpen = false;
   }
+
+  // v4.2 §3：锁屏控制（MediaSession）——书名 + 章节名，播放/暂停/上一段/下一段，
+  // 与应用内状态双向同步；戴耳机线控同样可用。
+  function setupMediaSession() {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    try {
+      const ms = navigator.mediaSession;
+      ms.setActionHandler("play", () => {
+        if (minimal) setMinPlaying(true);
+        else setPlaying(true);
+      });
+      ms.setActionHandler("pause", () => {
+        if (minimal) setMinPlaying(false);
+        else setPlaying(false);
+      });
+      ms.setActionHandler("previoustrack", () => {
+        if (minimal) minJumpPara(-1);
+        else step(-1);
+      });
+      ms.setActionHandler("nexttrack", () => {
+        if (minimal) minJumpPara(1);
+        else step(1);
+      });
+    } catch {
+      /* 不支持则忽略 */
+    }
+  }
+
+  // 锁屏元数据随章节与播放态同步。
+  $effect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    if (!bookTitle) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: bookTitle,
+        artist: currentChapter?.title ?? "FlowReader",
+        album: "FlowReader",
+      });
+      navigator.mediaSession.playbackState =
+        playing || minPlaying ? "playing" : "paused";
+    } catch {
+      /* 忽略 */
+    }
+  });
 
   // ---------- 加载 ----------
   onMount(async () => {
     bookId = $page.url.searchParams.get("book") ?? "politics-2027";
+    // v4.2 §4：夜间模式偏好（手动优先，自动按时间）。
+    night = resolveNight();
+    nightAuto = getNightAuto();
+    applyNightTheme();
+    setupMediaSession();
     updateOrientation();
     window.addEventListener("resize", onResize);
     try {
@@ -662,7 +1097,12 @@
     try {
       const [loadedDoc, saved] = await Promise.all([
         invoke<FlowDocument>("load_document", { source: bookId }),
-        invoke<{ line_index: number; speed: number; ambience?: { sounds: { id: string; vol: number }[]; muted: boolean } } | null>("load_progress", {
+        invoke<{
+          line_index: number;
+          speed: number;
+          ambience?: { sounds: { id: string; vol: number }[]; muted: boolean };
+          nodes?: { id: string; custom_name?: string | null; deleted: boolean }[] | null;
+        } | null>("load_progress", {
           bookId,
         }).catch(() => null),
       ]);
@@ -679,6 +1119,17 @@
           ambActive = Object.fromEntries(
             amb.rememberedIds.map((id) => [id, amb.volumeOf(id)]),
           );
+        }
+        // v4.2 §2：恢复回顾节点用户态（改名/软删除）。
+        if (saved.nodes) {
+          const names: Record<string, string> = {};
+          const deleted: string[] = [];
+          for (const s of saved.nodes) {
+            if (s.custom_name) names[s.id] = s.custom_name;
+            if (s.deleted) deleted.push(s.id);
+          }
+          nodeNames = names;
+          nodeDeleted = deleted;
         }
       }
       rewrap();
@@ -702,6 +1153,9 @@
     focusStepper.dispose();
     voice.stop();
     clearCharTimer();
+    stopMinStepper();
+    minTtsToken++;
+    if (sleepTickTimer) clearInterval(sleepTickTimer);
     amb.stopAll();
     window.removeEventListener("resize", onResize);
     void saveProgress();
@@ -770,6 +1224,13 @@
           <button class="capsule" onclick={() => setMinPlaying(!minPlaying)}>
             {minPlaying ? "暂停" : "继续"}
           </button>
+          <button class="capsule" class:on={ttsOn} onclick={toggleTtsMinimal}>
+            <Icon name="tts" size={15} /> 朗读 {ttsOn ? "· 开" : "· 关"}
+          </button>
+          <p class="orb-seg">第 {minParaPos.pos} / {minParaPos.total} 段</p>
+          {#if sleepTimer}
+            <p class="orb-seg">{sleepLeftText}</p>
+          {/if}
           <div class="orb-speed">
             <button class="capsule" onclick={() => (speed = Math.max(0.5, +(speed - 0.1).toFixed(1)))} aria-label="减速">
               <Icon name="minus" size={14} />
@@ -935,6 +1396,29 @@
             >
               <Icon name="tts" size={16} /> 朗读 {ttsOn ? "· 开" : "· 关"}
             </button>
+            <div class="timer-cell">
+              <button
+                class="capsule"
+                class:on={sleepTimer !== null}
+                onclick={() => (timerPopOpen = !timerPopOpen)}
+              >
+                <Icon name="timer" size={16} /> 定时{sleepTimer ? ` · ${sleepLeftText}` : ""}
+              </button>
+              {#if timerPopOpen}
+                <div class="timer-pop">
+                  <p class="sec-title">睡眠定时</p>
+                  {#each [15, 30, 45, 60] as m}
+                    <button class="timer-opt" onclick={() => startSleepTimer(m)}>
+                      {m} 分钟后停止
+                    </button>
+                  {/each}
+                  <button class="timer-opt" onclick={startChapterTimer}>读完本章停</button>
+                  {#if sleepTimer}
+                    <button class="timer-opt danger" onclick={cancelSleepTimer}>取消定时</button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
             <div class="font-cell">
               <button class="capsule" onclick={() => (fontPanelOpen = !fontPanelOpen)}>
                 <Icon name="font" size={16} /> 字体 · {FONT_LABEL[fontKey] ?? "宋体"}
@@ -1053,6 +1537,18 @@
                       首次下载后离线可用；普通话音质弱于英语。
                     </p>
                   </div>
+                  <div class="voice-sec">
+                    <p class="sec-title">夜读护眼</p>
+                    <div class="lang-row">
+                      <button class="capsule sm" class:on={night} onclick={toggleNight}>
+                        <Icon name="night" size={14} /> {night ? "夜间模式 · 开" : "夜间模式 · 关"}
+                      </button>
+                      <button class="capsule sm" class:on={nightAuto} onclick={toggleNightAuto}>
+                        自动切换（22:00–07:00）
+                      </button>
+                    </div>
+                    <p class="about-note">暖色纸感背景，晚上背书不刺眼；手动开关优先于自动。</p>
+                  </div>
                 </div>
               {/if}
             </div>
@@ -1068,7 +1564,7 @@
           >
             {#if playing}<Icon name="pause" size={17} />{:else}<Icon name="play" size={17} />{/if}
           </button>
-          <span class="dock-speed">{speed.toFixed(1)}× · {progressPct}%</span>
+          <span class="dock-speed">{speed.toFixed(1)}× · {progressPct}%{#if sleepTimer} · {sleepLeftText}{/if}</span>
           <button
             class="capsule sm"
             class:on={ttsOn}
@@ -1126,6 +1622,26 @@
             {/if}
           </ul>
         {:else}
+          <div class="node-tools">
+            <button class="capsule sm" onclick={exportNodes}>
+              <Icon name="download" size={14} /> 导出节点
+            </button>
+            <button class="capsule sm" onclick={() => nodeFileInput?.click()}>
+              <Icon name="upload" size={14} /> 导入节点
+            </button>
+            <input
+              type="file"
+              accept="application/json,.json"
+              hidden
+              bind:this={nodeFileInput}
+              onchange={(e) => {
+                const f = e.currentTarget.files?.[0];
+                if (f) void importNodesFile(f);
+                e.currentTarget.value = "";
+              }}
+            />
+          </div>
+          <p class="about-note">改名、删除随进度保存；导出 JSON 可到另一台设备导入。云同步后续版本再做。</p>
           <div class="node-list">
             {#each visibleNodes as g}
               <p class="node-group">{g.chapter}</p>
@@ -1151,7 +1667,7 @@
                         value={nodeNames[n.id] ?? n.title}
                         onchange={(e) => {
                           const v = e.currentTarget.value.trim();
-                          if (v) nodeNames = { ...nodeNames, [n.id]: v };
+                          if (v) renameNode(n.id, v);
                           renamingNode = null;
                         }}
                         onkeydown={(e) => {
@@ -1170,7 +1686,7 @@
                       </button>
                       <button
                         class="mini-op"
-                        onclick={() => (nodeDeleted = [...nodeDeleted, n.id])}
+                        onclick={() => deleteNode(n.id)}
                         aria-label="删除节点"
                       >
                         <Icon name="x" size={14} />
@@ -1182,6 +1698,20 @@
             {/each}
             {#if visibleNodes.length === 0}
               <p class="muted">本章没有检测到图表。</p>
+            {/if}
+            {#if deletedNodes.length > 0}
+              <p class="node-group">已删除（可恢复）</p>
+              {#each deletedNodes as n}
+                <div class="node-item deleted">
+                  <span class="node-text">
+                    <span class="node-title">{nodeNames[n.id] ?? n.title}</span>
+                    <span class="muted node-summary">{n.summary}</span>
+                  </span>
+                  <button class="mini-op restore-op" onclick={() => restoreNode(n.id)} aria-label="恢复节点">
+                    <Icon name="restore" size={14} /> 恢复
+                  </button>
+                </div>
+              {/each}
             {/if}
           </div>
         {/if}
@@ -1982,5 +2512,65 @@
     justify-content: space-between;
     gap: 6px;
     font-size: 14px;
+  }
+
+  /* v4.2 §1：悬浮球菜单里的段位与朗读态 */
+  .orb-seg {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-2);
+    text-align: center;
+  }
+
+  /* v4.2 §3：睡眠定时入口与弹出菜单 */
+  .timer-cell {
+    position: relative;
+  }
+
+  .timer-pop {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 0;
+    z-index: 95;
+    width: 200px;
+    background: #fff;
+    border-radius: var(--radius-md);
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .timer-opt {
+    width: 100%;
+    text-align: left;
+    background: var(--surface-1);
+    border-radius: var(--radius-sm);
+    padding: 9px 12px;
+    font-size: 14px;
+    color: var(--text);
+  }
+
+  .timer-opt.danger {
+    background: none;
+    color: #c2410c;
+  }
+
+  /* v4.2 §2：节点导出/导入工具条与已删除区 */
+  .node-tools {
+    display: flex;
+    gap: 8px;
+    padding-bottom: 8px;
+  }
+
+  .node-item.deleted {
+    opacity: 0.65;
+  }
+
+  .restore-op {
+    color: var(--accent-text);
+    font-size: 13px;
+    gap: 2px;
   }
 </style>

@@ -42,7 +42,11 @@ export type IconName =
   | "image"
   | "download"
   | "check"
-  | "list";
+  | "list"
+  | "timer"
+  | "sun"
+  | "upload"
+  | "restore";
 
 export const ICON_PATHS: Record<IconName, string> = {
   // 播放：空心三角
@@ -116,4 +120,12 @@ export const ICON_PATHS: Record<IconName, string> = {
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   // 章节列表
   list: '<path d="M8.5 6.5h11M8.5 12h11M8.5 17.5h11"/><circle cx="4.5" cy="6.5" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="17.5" r="1"/>',
+  // 睡眠定时：表盘 + 指针
+  timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9.5V13l2.5 2M9.5 2.5h5"/>',
+  // 白天/日间：太阳 + 光线
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/>',
+  // 导入：上箭头 + 底线
+  upload: '<path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4.5 19.5h15"/>',
+  // 恢复：逆时针回旋箭头
+  restore: '<path d="M4.5 9.5A8 8 0 1 1 4 13.5"/><path d="M4.5 4.5v5h5"/>',
 };

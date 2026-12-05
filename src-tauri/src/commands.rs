@@ -33,6 +33,21 @@ pub struct Progress {
     /// 氛围音状态（v2 §1.3：随阅读会话保存；旧进度文件缺失时为空）。
     #[serde(default)]
     pub ambience: Option<AmbienceState>,
+    /// 回顾节点用户态（v4.2 §2：改名/软删除随进度保存；旧进度文件缺失时为空）。
+    #[serde(default)]
+    pub nodes: Vec<NodeState>,
+}
+
+/// 回顾节点的用户态：自定义名与软删除（与前端 NodeState 一一对应）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeState {
+    pub id: String,
+    /// 自定义名（None = 用原标题）。
+    #[serde(default)]
+    pub custom_name: Option<String>,
+    /// 软删除：保留记录，可恢复。
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 /// 氛围音状态：已选声音及各自音量、是否全部静音。
@@ -142,4 +157,68 @@ pub fn save_progress(app: AppHandle, progress: Progress) -> Result<(), String> {
 #[tauri::command]
 pub fn load_progress(app: AppHandle, book_id: String) -> Option<Progress> {
     read_progress_map(&app).remove(&book_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_progress() -> Progress {
+        Progress {
+            book_id: "politics-2027".to_string(),
+            line_index: 42,
+            speed: 1.2,
+            updated_at: 1764940000,
+            ambience: Some(AmbienceState {
+                sounds: vec![AmbienceSound {
+                    id: "rain".to_string(),
+                    vol: 0.2,
+                }],
+                muted: false,
+            }),
+            nodes: vec![
+                NodeState {
+                    id: "node-1".to_string(),
+                    custom_name: Some("重点表".to_string()),
+                    deleted: false,
+                },
+                NodeState {
+                    id: "node-2".to_string(),
+                    custom_name: None,
+                    deleted: true,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn progress_with_nodes_round_trips() {
+        let p = sample_progress();
+        let text = serde_json::to_string(&p).unwrap();
+        let back: Progress = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.book_id, p.book_id);
+        assert_eq!(back.line_index, 42);
+        assert_eq!(back.nodes.len(), 2);
+        assert_eq!(back.nodes[0].custom_name.as_deref(), Some("重点表"));
+        assert!(!back.nodes[0].deleted);
+        assert!(back.nodes[1].deleted);
+        assert_eq!(back.nodes[1].custom_name, None);
+    }
+
+    #[test]
+    fn old_progress_without_nodes_defaults_to_empty() {
+        // v4.2 之前的进度文件没有 nodes 字段：必须能读，且默认为空。
+        let text = r#"{"book_id":"politics-2027","line_index":10,"speed":1.0,"updated_at":1764940000,"ambience":null}"#;
+        let back: Progress = serde_json::from_str(text).unwrap();
+        assert_eq!(back.nodes.len(), 0);
+        assert_eq!(back.ambience, None);
+    }
+
+    #[test]
+    fn node_state_defaults() {
+        // 只给 id 的节点态：无自定义名、未删除。
+        let n: NodeState = serde_json::from_str(r#"{"id":"node-9"}"#).unwrap();
+        assert_eq!(n.custom_name, None);
+        assert!(!n.deleted);
+    }
 }

@@ -20,6 +20,17 @@
   --accent-soft: #fff3ed; /* 激活态的浅底 */
   --accent-text: #ff7a45;
 
+  /* 夜间护眼模式（v4.2 §4）：暖色纸感背景，整体亮度下调；橙色激活态不变。
+   * 由 <html data-theme="night"> 生效，见 src/lib/night.ts。 */
+  --night-bg: #f5efe0;
+  --night-surface-1: #ece4cf;
+  --night-surface-2: #e4dbc3;
+  --night-surface-3: #d6cbae;
+  --night-text: #3a3226;
+  --night-text-2: #7d7260;
+  --night-text-3: #a89a7e;
+  --night-accent-soft: #f9e7d8;
+
   /* 圆角与间距 */
   --radius-lg: 24px; /* 大卡片 */
   --radius-md: 18px; /* 小卡片 */
@@ -38,6 +49,45 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+}
+
+/* 夜间护眼模式（v4.2 §4）：暖色纸感背景，整体亮度下调；橙色激活态不变。
+ * 由 <html data-theme="night"> 生效，见 src/lib/night.ts。 */
+:root[data-theme="night"] {
+  --bg: var(--night-bg);
+  --surface-1: var(--night-surface-1);
+  --surface-2: var(--night-surface-2);
+  --surface-3: var(--night-surface-3);
+  --text: var(--night-text);
+  --text-2: var(--night-text-2);
+  --text-3: var(--night-text-3);
+  --accent-soft: var(--night-accent-soft);
+}
+
+/* 夜间模式：覆盖组件里写死的纯白背景（均改为暖色纸感面）。 */
+:root[data-theme="night"] .font-pop,
+:root[data-theme="night"] .drawer,
+:root[data-theme="night"] .orb-menu,
+:root[data-theme="night"] .timer-pop {
+  background: var(--bg);
+}
+
+:root[data-theme="night"] .orb {
+  background: rgba(245, 239, 224, 0.92);
+}
+
+:root[data-theme="night"] .tabs button.active {
+  background: var(--surface-2);
+}
+
+:root[data-theme="night"] .rename-input {
+  background: var(--surface-2);
+  border-color: var(--surface-3);
+  color: var(--text);
+}
+
+:root[data-theme="night"] .diag-err {
+  color: #b45309;
 }
 
 * {

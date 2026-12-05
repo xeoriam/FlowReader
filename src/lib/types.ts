@@ -21,6 +21,15 @@ export interface ReviewNode {
   kind: NodeKind;
 }
 
+/** 回顾节点的用户态（v4.2 §2：随进度持久化；与 Rust NodeState 一一对应）。 */
+export interface NodeState {
+  id: string;
+  /** 自定义名（null = 用原标题）。 */
+  custom_name?: string | null;
+  /** 软删除：保留记录，可恢复。 */
+  deleted: boolean;
+}
+
 export interface AmbienceSound {
   id: string;
   vol: number;
@@ -57,6 +66,8 @@ export interface Progress {
   speed: number;
   updated_at: number;
   ambience?: AmbienceState | null;
+  /** 回顾节点用户态（v4.2 §2：改名/软删除随进度保存；旧进度缺失时为空）。 */
+  nodes?: NodeState[] | null;
 }
 
 /** 渲染用的一行。 */

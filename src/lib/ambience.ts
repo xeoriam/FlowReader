@@ -299,6 +299,28 @@ export class AmbienceMixer {
     [...this.chains.keys()].forEach((id) => this.stop(id));
   }
 
+  /**
+   * 淡出后停止（v4.2 §3：睡眠定时到点用）：总音量在 fadeMs 内渐弱到 0，
+   * 再停掉全部声音；随后把总音量恢复到静音/正常状态，方便下次重开。
+   */
+  fadeOutStop(fadeMs = 1500) {
+    if (!this.ctx || !this.master || this.chains.size === 0) {
+      this.stopAll();
+      return;
+    }
+    const ctx = this.ctx;
+    const master = this.master;
+    master.gain.setTargetAtTime(0, ctx.currentTime, Math.max(0.1, fadeMs / 1000 / 3));
+    setTimeout(() => {
+      this.stopAll();
+      try {
+        master.gain.setTargetAtTime(this.mutedFlag ? 0 : 1, ctx.currentTime, 0.1);
+      } catch {
+        /* 忽略 */
+      }
+    }, fadeMs + 150);
+  }
+
   /** 按记忆重开全部已选声音（用户手势中调用）。 */
   async startAll(): Promise<boolean> {
     let ok = true;
