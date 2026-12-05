@@ -1,37 +1,72 @@
-// 氛围音库（v2 §1）：全部用 Web Audio API 程序化合成，零版权风险、
-// 零音频文件、无需联网。参考 Moodist：声音以小圆片横排呈现，可多选混音。
-// 朗读走系统语音（见 tts.ts），不走这条通道。
+// 氛围音库（v4 §1）：真实录音为主 + 噪声类合成。
+//
+// 录音：SpritePilot 环境音组 12 首，CC0 1.0（公共领域），见 static/sounds/SOURCES.md。
+//   全部下载进项目 static/sounds/（MP3，各 13.2 秒无缝循环），播放用双声源
+//   交叉淡化循环消除 MP3 接缝；首次加载后进 Cache Storage，离线可用。
+// 合成：白/粉/棕噪音（噪声本身无版权问题）+ 咖啡馆/雷雨（暂无合适 CC0 单首，
+//   保留合成并在界面标注“合成”，不虚构来源）。
+// 朗读走 tts.ts，不走这条通道。
 
 import type { AmbienceState } from "./types";
 
 export type AmbienceId =
   | "rain"
+  | "wind"
+  | "ocean"
+  | "fire"
+  | "forest"
+  | "river"
+  | "cave"
+  | "night"
+  | "desert"
+  | "city"
+  | "dungeon"
+  | "roof"
   | "white"
   | "pink"
   | "brown"
-  | "ocean"
-  | "fire"
-  | "wind"
-  | "forest";
+  | "cafe"
+  | "storm";
+
+export type AmbienceKind = "recording" | "synth";
 
 export interface AmbienceDef {
   id: AmbienceId;
   label: string;
   hint: string;
+  kind: AmbienceKind;
+  /** 真实录音的文件名（位于 static/sounds/）。 */
+  file?: string;
 }
 
 export const AMBIENCE_DEFS: AmbienceDef[] = [
-  { id: "rain", label: "雨声", hint: "白噪音过低通" },
-  { id: "white", label: "白噪音", hint: "全频段" },
-  { id: "pink", label: "粉红噪音", hint: "柔和低频" },
-  { id: "brown", label: "棕噪音", hint: "深沉低频" },
-  { id: "ocean", label: "海浪", hint: "潮汐起伏" },
-  { id: "fire", label: "篝火", hint: "暖底加爆裂声" },
-  { id: "wind", label: "风声", hint: "缓慢扫频" },
-  { id: "forest", label: "森林", hint: "鸟鸣加轻底噪" },
+  { id: "rain", label: "雨声", hint: "真实录音 · CC0", kind: "recording", file: "rain.mp3" },
+  { id: "wind", label: "风声", hint: "真实录音 · CC0", kind: "recording", file: "wind.mp3" },
+  { id: "ocean", label: "海浪", hint: "真实录音 · CC0", kind: "recording", file: "ocean.mp3" },
+  { id: "fire", label: "篝火", hint: "真实录音 · CC0", kind: "recording", file: "campfire.mp3" },
+  { id: "forest", label: "森林", hint: "真实录音 · CC0", kind: "recording", file: "forest.mp3" },
+  { id: "river", label: "溪流", hint: "真实录音 · CC0", kind: "recording", file: "river.mp3" },
+  { id: "cave", label: "洞穴", hint: "真实录音 · CC0", kind: "recording", file: "cave.mp3" },
+  { id: "night", label: "夏夜", hint: "蟋蟀 · 真实录音 · CC0", kind: "recording", file: "night.mp3" },
+  { id: "desert", label: "沙漠风", hint: "真实录音 · CC0", kind: "recording", file: "desert-wind.mp3" },
+  { id: "city", label: "城市夜", hint: "真实录音 · CC0", kind: "recording", file: "city-night.mp3" },
+  { id: "dungeon", label: "地牢", hint: "真实录音 · CC0", kind: "recording", file: "dungeon.mp3" },
+  { id: "roof", label: "屋檐雨", hint: "真实录音 · CC0", kind: "recording", file: "rain-roof.mp3" },
+  { id: "white", label: "白噪音", hint: "合成噪声", kind: "synth" },
+  { id: "pink", label: "粉红噪音", hint: "合成噪声", kind: "synth" },
+  { id: "brown", label: "棕噪音", hint: "合成噪声", kind: "synth" },
+  { id: "cafe", label: "咖啡馆", hint: "合成（暂无 CC0 单首）", kind: "synth" },
+  { id: "storm", label: "雷雨", hint: "合成（暂无 CC0 单首）", kind: "synth" },
 ];
 
+export const AMBIENCE_DEF_MAP: Record<AmbienceId, AmbienceDef> = Object.fromEntries(
+  AMBIENCE_DEFS.map((d) => [d.id, d]),
+) as Record<AmbienceId, AmbienceDef>;
+
 export const DEFAULT_AMBIENCE_VOL = 0.15;
+
+/** 录音缓存：Cache Storage 键（离线可用）。 */
+const SOUND_CACHE = "flowreader-sounds-v1";
 
 interface Chain {
   stop: () => void;
@@ -42,6 +77,8 @@ export class AmbienceMixer {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private buffers: Record<"white" | "pink" | "brown", AudioBuffer> | null = null;
+  private recordingBuffers = new Map<AmbienceId, AudioBuffer>();
+  private recordingLoading = new Map<AmbienceId, Promise<AudioBuffer | null>>();
   private chains = new Map<AmbienceId, Chain>();
   private volumes = new Map<AmbienceId, number>();
   private mutedFlag = false;
@@ -62,7 +99,8 @@ export class AmbienceMixer {
     return this.volumes.get(id) ?? DEFAULT_AMBIENCE_VOL;
   }
 
-  private ensureContext(): AudioContext | null {
+  /** 创建 AudioContext 并等待它真正进入 running（v4：不再 fire-and-forget resume）。 */
+  private async wake(): Promise<AudioContext | null> {
     try {
       if (!this.ctx) {
         const AC =
@@ -80,11 +118,23 @@ export class AmbienceMixer {
           brown: this.makeBrownBuffer(),
         };
       }
-      if (this.ctx.state === "suspended") void this.ctx.resume();
+      if (this.ctx.state === "suspended") {
+        try {
+          await this.ctx.resume();
+        } catch {
+          /* 仍 suspended：调用方据此判断 */
+        }
+      }
       return this.ctx;
     } catch {
       return null;
     }
+  }
+
+  /** 当前音频上下文状态（诊断用）。 */
+  get audioState(): string {
+    if (!this.ctx) return "未创建";
+    return this.ctx.state === "running" ? "已就绪" : "被浏览器暂停";
   }
 
   private makeWhiteBuffer(): AudioBuffer {
@@ -148,8 +198,120 @@ export class AmbienceMixer {
     return f;
   }
 
-  /** 造一条声音链并接入总线；返回停用函数。 */
-  private buildChain(id: AmbienceId, gain: GainNode): Chain {
+  // ---------- 真实录音：Cache Storage 优先，解码后交叉淡化循环 ----------
+
+  private soundUrl(id: AmbienceId): string {
+    const def = AMBIENCE_DEF_MAP[id];
+    return `${import.meta.env.BASE_URL}sounds/${def.file ?? `${id}.mp3`}`;
+  }
+
+  /** 取一首录音的解码 buffer（Cache Storage 命中则离线可用；失败返回 null）。 */
+  private loadRecording(id: AmbienceId): Promise<AudioBuffer | null> {
+    const cached = this.recordingBuffers.get(id);
+    if (cached) return Promise.resolve(cached);
+    const loading = this.recordingLoading.get(id);
+    if (loading) return loading;
+    const p = (async (): Promise<AudioBuffer | null> => {
+      try {
+        const url = this.soundUrl(id);
+        let resp: Response | undefined;
+        try {
+          const cache = await caches.open(SOUND_CACHE);
+          const hit = await cache.match(url);
+          if (hit) {
+            resp = hit;
+          } else {
+            const net = await fetch(url);
+            if (!net.ok) return null;
+            try {
+              await cache.put(url, net.clone());
+            } catch {
+              /* 缓存失败不影响播放 */
+            }
+            resp = net;
+          }
+        } catch {
+          resp = await fetch(url);
+          if (!resp.ok) return null;
+        }
+        const data = await resp.arrayBuffer();
+        const buf = await this.ctx!.decodeAudioData(data);
+        this.recordingBuffers.set(id, buf);
+        return buf;
+      } catch {
+        return null;
+      }
+    })();
+    this.recordingLoading.set(id, p);
+    p.then((buf) => {
+      if (!buf) this.recordingLoading.delete(id);
+    });
+    return p;
+  }
+
+  /**
+   * 双声源交叉淡化循环：每 (时长 - 淡入) 启动一个新声源，前一声源在淡入时间内
+   * 渐出后停止，消除 MP3 编码填充造成的接缝“咔哒”声。
+   */
+  private startRecordingLoop(
+    buffer: AudioBuffer,
+    gain: GainNode,
+  ): () => void {
+    const ctx = this.ctx!;
+    const dur = buffer.duration;
+    const fade = Math.min(1.5, dur / 4);
+    let current: { src: AudioBufferSourceNode; g: GainNode } | null = null;
+    let stopped = false;
+    const spawn = (when: number, from: number, to: number) => {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(from, when);
+      if (to !== from) g.gain.linearRampToValueAtTime(to, when + fade);
+      src.connect(g);
+      g.connect(gain);
+      src.start(when);
+      return { src, g };
+    };
+    current = spawn(ctx.currentTime + 0.05, 1, 1);
+    const timer = setInterval(() => {
+      if (stopped || !current) return;
+      const now = ctx.currentTime + 0.05;
+      const prev = current;
+      current = spawn(now, 0, 1);
+      prev.g.gain.setTargetAtTime(0, now, fade / 3);
+      const oldSrc = prev.src;
+      const oldG = prev.g;
+      setTimeout(() => {
+        try {
+          oldSrc.stop();
+        } catch {
+          /* 已停 */
+        }
+        oldSrc.disconnect();
+        oldG.disconnect();
+      }, (fade + 0.3) * 1000);
+    }, Math.max(1000, (dur - fade) * 1000));
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      if (current) {
+        try {
+          current.src.stop();
+        } catch {
+          /* 已停 */
+        }
+        current.src.disconnect();
+        current.g.disconnect();
+        current = null;
+      }
+    };
+  }
+
+  // ---------- 合成声音链（噪声类 + 咖啡馆/雷雨） ----------
+
+  /** 造一条合成声音链并接入总线；返回停用函数。 */
+  private buildSynthChain(id: AmbienceId, gain: GainNode): Chain {
     const ctx = this.ctx!;
     const timers: ReturnType<typeof setInterval>[] = [];
     const oscs: OscillatorNode[] = [];
@@ -165,14 +327,6 @@ export class AmbienceMixer {
     };
     const noise = this.buffers!;
     switch (id) {
-      case "rain": {
-        const src = this.loopSource(noise.white);
-        const lp = this.filter("lowpass", 1000);
-        src.connect(lp);
-        lp.connect(gain);
-        src.start();
-        return { stop: () => { try { src.stop(); } catch { /* ignore */ } src.disconnect(); lp.disconnect(); }, gain };
-      }
       case "white": {
         const src = this.loopSource(noise.white);
         src.connect(gain);
@@ -191,120 +345,92 @@ export class AmbienceMixer {
         src.start();
         return { stop: () => { try { src.stop(); } catch { /* ignore */ } src.disconnect(); }, gain };
       }
-      case "ocean": {
-        const src = this.loopSource(noise.white);
-        const bp = this.filter("bandpass", 500, 0.6);
-        src.connect(bp);
-        bp.connect(gain);
-        src.start();
-        // 潮汐 LFO：0.08Hz 调制增益。
-        const lfo = ctx.createOscillator();
-        lfo.frequency.value = 0.08;
-        const depth = ctx.createGain();
-        depth.gain.value = 0.35;
-        lfo.connect(depth);
-        depth.connect(gain.gain);
-        lfo.start();
-        oscs.push(lfo);
-        return { stop: () => { stopExtra(); try { src.stop(); } catch { /* ignore */ } src.disconnect(); }, gain };
-      }
-      case "fire": {
-        // 暖底：棕噪过低通。
+      case "cafe": {
+        // 咖啡馆（合成近似）：低沉底噪 + 缓慢起伏的人声嗡鸣 + 偶发杯碟轻响。
         const bed = this.loopSource(noise.brown);
-        const lp = this.filter("lowpass", 320);
+        const lp = this.filter("lowpass", 300);
         bed.connect(lp);
         lp.connect(gain);
         bed.start();
-        // 爆裂声：白噪过带通，随机调制增益制造噼啪感。
-        const crackle = this.loopSource(noise.white);
-        const bp = this.filter("bandpass", 2400, 2);
-        const cg = ctx.createGain();
-        cg.gain.value = 0.12;
-        crackle.connect(bp);
-        bp.connect(cg);
-        cg.connect(gain);
-        crackle.start();
+        const murmur = this.loopSource(noise.white);
+        const bp = this.filter("bandpass", 480, 0.8);
+        const mg = ctx.createGain();
+        mg.gain.value = 0.1;
+        murmur.connect(bp);
+        bp.connect(mg);
+        mg.connect(gain);
+        murmur.start();
         const t = setInterval(() => {
-          cg.gain.setTargetAtTime(Math.random() * 0.5, ctx.currentTime, 0.03);
-        }, 140);
-        timers.push(t);
-        return {
-          stop: () => {
-            stopExtra();
-            for (const s of [bed, crackle]) { try { s.stop(); } catch { /* ignore */ } s.disconnect(); }
-          },
-          gain,
-        };
-      }
-      case "wind": {
-        const src = this.loopSource(noise.white);
-        const bp = this.filter("bandpass", 420, 0.7);
-        src.connect(bp);
-        bp.connect(gain);
-        src.start();
-        // 缓慢扫频：0.05Hz 调制中心频率。
-        const lfo = ctx.createOscillator();
-        lfo.frequency.value = 0.05;
-        const depth = ctx.createGain();
-        depth.gain.value = 260;
-        lfo.connect(depth);
-        depth.connect(bp.frequency);
-        lfo.start();
-        oscs.push(lfo);
-        return { stop: () => { stopExtra(); try { src.stop(); } catch { /* ignore */ } src.disconnect(); }, gain };
-      }
-      case "forest": {
-        // 极轻底噪 + 随机鸟鸣啁啾。
-        const bed = this.loopSource(noise.white);
-        const hp = this.filter("highpass", 3500);
-        const bedGain = ctx.createGain();
-        bedGain.gain.value = 0.05;
-        bed.connect(hp);
-        hp.connect(bedGain);
-        bedGain.connect(gain);
-        bed.start();
-        const chirp = () => {
-          if (!this.ctx) return;
-          const n = 2 + Math.floor(Math.random() * 3);
-          for (let k = 0; k < n; k++) {
-            const t0 = this.ctx.currentTime + k * 0.11 + Math.random() * 0.03;
-            const o = this.ctx.createOscillator();
+          mg.gain.setTargetAtTime(0.05 + Math.random() * 0.12, ctx.currentTime, 0.4);
+          if (Math.random() < 0.3) {
+            // 杯碟轻响：短促正弦泛音。
+            const o = ctx.createOscillator();
             o.type = "sine";
-            const f = 2400 + Math.random() * 1800;
-            o.frequency.setValueAtTime(f, t0);
-            o.frequency.exponentialRampToValueAtTime(Math.max(1200, f - 900), t0 + 0.09);
-            const g = this.ctx.createGain();
-            g.gain.setValueAtTime(0, t0);
-            g.gain.linearRampToValueAtTime(0.12, t0 + 0.02);
-            g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.1);
-            o.connect(g);
-            g.connect(gain);
+            o.frequency.value = 1900 + Math.random() * 900;
+            const og = ctx.createGain();
+            const t0 = ctx.currentTime + 0.05;
+            og.gain.setValueAtTime(0, t0);
+            og.gain.linearRampToValueAtTime(0.05, t0 + 0.01);
+            og.gain.exponentialRampToValueAtTime(0.001, t0 + 0.25);
+            o.connect(og);
+            og.connect(gain);
             o.start(t0);
-            o.stop(t0 + 0.12);
+            o.stop(t0 + 0.3);
           }
-        };
-        const t = setInterval(
-          () => {
-            if (Math.random() < 0.85) chirp();
-          },
-          2200,
-        );
+        }, 1200);
         timers.push(t);
         return {
           stop: () => {
             stopExtra();
-            try { bed.stop(); } catch { /* ignore */ }
-            bed.disconnect();
+            for (const s of [bed, murmur]) { try { s.stop(); } catch { /* ignore */ } s.disconnect(); }
           },
           gain,
         };
       }
+      case "storm": {
+        // 雷雨（合成近似）：雨声低通 + 随机低频轰鸣。
+        const rainSrc = this.loopSource(noise.white);
+        const lp = this.filter("lowpass", 700);
+        rainSrc.connect(lp);
+        lp.connect(gain);
+        rainSrc.start();
+        const t = setInterval(() => {
+          if (Math.random() < 0.55) {
+            // 一次远雷：50Hz 正弦包络 1.5–3 秒。
+            const o = ctx.createOscillator();
+            o.type = "sine";
+            o.frequency.value = 48 + Math.random() * 14;
+            const og = ctx.createGain();
+            const t0 = ctx.currentTime + 0.05;
+            const len = 1.5 + Math.random() * 1.5;
+            og.gain.setValueAtTime(0, t0);
+            og.gain.linearRampToValueAtTime(0.35, t0 + len * 0.3);
+            og.gain.exponentialRampToValueAtTime(0.001, t0 + len);
+            o.connect(og);
+            og.connect(gain);
+            o.start(t0);
+            o.stop(t0 + len + 0.1);
+          }
+        }, 5000);
+        timers.push(t);
+        return {
+          stop: () => {
+            stopExtra();
+            try { rainSrc.stop(); } catch { /* ignore */ }
+            rainSrc.disconnect();
+          },
+          gain,
+        };
+      }
+      default:
+        // 录音类不走合成链。
+        return { stop: () => undefined, gain };
     }
   }
 
-  /** 开一个声音（用户手势中调用）。失败返回 false。 */
-  start(id: AmbienceId, vol?: number): boolean {
-    const ctx = this.ensureContext();
+  /** 开一个声音（用户手势中调用）。录音需先解码，失败返回 false。 */
+  async start(id: AmbienceId, vol?: number): Promise<boolean> {
+    const ctx = await this.wake();
     if (!ctx || !this.master || !this.buffers) return false;
     this.stop(id);
     const v = vol ?? this.volumes.get(id) ?? DEFAULT_AMBIENCE_VOL;
@@ -312,8 +438,19 @@ export class AmbienceMixer {
     const gain = ctx.createGain();
     gain.gain.value = v;
     gain.connect(this.master);
+    const def = AMBIENCE_DEF_MAP[id];
     try {
-      const chain = this.buildChain(id, gain);
+      if (def.kind === "recording") {
+        const buf = await this.loadRecording(id);
+        if (!buf) {
+          gain.disconnect();
+          return false;
+        }
+        const stopLoop = this.startRecordingLoop(buf, gain);
+        this.chains.set(id, { stop: () => { stopLoop(); gain.disconnect(); }, gain });
+        return true;
+      }
+      const chain = this.buildSynthChain(id, gain);
       this.chains.set(id, chain);
       return true;
     } catch {
@@ -335,7 +472,7 @@ export class AmbienceMixer {
   }
 
   /** 点一下：开/关，返回开后状态。 */
-  toggle(id: AmbienceId): boolean {
+  async toggle(id: AmbienceId): Promise<boolean> {
     if (this.isActive(id)) {
       this.stop(id);
       return false;
@@ -365,10 +502,10 @@ export class AmbienceMixer {
   }
 
   /** 按记忆重开全部已选声音（用户手势中调用）。 */
-  startAll(): boolean {
+  async startAll(): Promise<boolean> {
     let ok = true;
     for (const id of [...this.volumes.keys()]) {
-      if (!this.start(id)) ok = false;
+      if (!(await this.start(id))) ok = false;
     }
     return ok;
   }

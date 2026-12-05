@@ -67,6 +67,36 @@ export interface SpeakCallbacks {
   onError?: (reason: string) => void;
 }
 
+/** 音频诊断行（v4 §2）：常驻朗读区，实时说明当前状态与最近一次错误。 */
+export interface TtsDiagnostics {
+  /** 当前实际发声引擎：Piper / Kokoro / 系统语音 / 未开始。 */
+  engine: string;
+  /** 模型状态：已下载 / 下载中 x% / 未下载。 */
+  modelState: string;
+  /** 音频上下文：已就绪 / 被浏览器暂停 / 未创建。 */
+  audioState: string;
+  /** 最近一次错误的中文原因；无错误时为 null。 */
+  lastError: string | null;
+}
+
+const TRIAL_TEXT: Record<TtsLang, string> = {
+  zh: "你好，这是 FlowReader 的朗读试听。",
+  en: "Hello, this is a FlowReader voice preview.",
+};
+
+/** 把技术错误翻译成人话原因（诊断行展示）。 */
+export function humanTtsReason(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e ?? "");
+  if (/failed to fetch|networkerror|network error|load failed/i.test(msg)) {
+    return "网络连接失败，模型下载不到（请检查网络后重试）";
+  }
+  if (/404|not found/i.test(msg)) return "模型文件未找到（可能已被移动）";
+  if (/quota|storage/i.test(msg)) return "浏览器存储空间不足，模型缓存失败";
+  if (/wasm|webassembly/i.test(msg)) return "浏览器不支持 WebAssembly 推理";
+  if (msg) return `内置音源加载失败：${msg.slice(0, 60)}`;
+  return "内置音源加载失败（未知原因）";
+}
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /** 文本含中文字符 → 中文，否则英文。 */
@@ -224,6 +254,13 @@ export class VoiceTts {
   usingSystemFallback = false;
   /** 引擎切换回调（内置 ↔ 系统兜底），界面据此实时更新提示。 */
   onEngineChange: ((usingSystem: boolean) => void) | null = null;
+  /** 诊断行回调（v4 §2）：引擎/模型/音频状态/最近错误变化时触发。 */
+  onDiagnostics: ((d: TtsDiagnostics) => void) | null = null;
+  /** 最近一次错误的中文原因；无错误时为 null。 */
+  lastError: string | null = null;
+  /** 最近一次实际发声的引擎标签。 */
+  private lastEngineLabel = "未开始";
+  private lastProgress: LoadProgress | null = null;
 
   private enabled = true;
   private system = new SystemTts();
@@ -254,8 +291,41 @@ export class VoiceTts {
   }
 
   private emitProgress(p: LoadProgress | null) {
+    this.lastProgress = p;
     try {
       this.onLoadProgress?.(p);
+    } catch {
+      /* 忽略 */
+    }
+    this.emitDiagnostics();
+  }
+
+  /** 当前诊断快照（诊断行展示）。 */
+  getDiagnostics(): TtsDiagnostics {
+    let modelState = "未下载";
+    if (this.kokoro || this.piperZh || this.piperEn) modelState = "已下载";
+    else if (this.lastProgress) {
+      modelState =
+        this.lastProgress.pct !== null
+          ? `下载中 ${this.lastProgress.pct}%`
+          : "下载中…";
+    }
+    const audioState = !this.audioCtx
+      ? "未创建"
+      : this.audioCtx.state === "running"
+        ? "已就绪"
+        : "被浏览器暂停";
+    return {
+      engine: this.lastEngineLabel,
+      modelState,
+      audioState,
+      lastError: this.lastError,
+    };
+  }
+
+  private emitDiagnostics() {
+    try {
+      this.onDiagnostics?.(this.getDiagnostics());
     } catch {
       /* 忽略 */
     }
@@ -276,6 +346,44 @@ export class VoiceTts {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * v4 关键修复：创建 AudioContext 后**等待**它真正进入 running 再返回。
+   * 旧代码 resume() 是 fire-and-forget，声源在 suspended 状态下 start，
+   * 导致“生成成功、播放无声”——这是连续三版听不到声音的最可能原因。
+   * 必须在用户点按手势中调用（speak/trial 的入口正是手势）。
+   */
+  private async wakeAudio(): Promise<AudioContext | null> {
+    try {
+      const ctx = this.ensureAudioContext();
+      if (!ctx) return null;
+      if (ctx.state === "suspended") {
+        try {
+          await ctx.resume();
+        } catch {
+          /* 仍 suspended */
+        }
+      }
+      this.emitDiagnostics();
+      return ctx.state === "running" ? ctx : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 试听指定音色（v4 §2）：点一下立即播放一句短样例，验证有没有声。 */
+  async trial(
+    voiceId: string,
+  ): Promise<{ ok: boolean; engine: TtsEngine; reason?: string }> {
+    const opt = VOICE_OPTIONS.find((v) => v.id === voiceId);
+    if (!opt) return { ok: false, engine: "system", reason: "未知音色" };
+    this.stop();
+    const saved = this.voicePref[opt.lang];
+    this.voicePref[opt.lang] = voiceId;
+    const res = await this.speak(TRIAL_TEXT[opt.lang], 1, {});
+    this.voicePref[opt.lang] = saved;
+    return { ok: res.ok, engine: res.engine, reason: res.reason };
   }
 
   private async loadKokoro(): Promise<KokoroInstance> {
@@ -412,17 +520,19 @@ export class VoiceTts {
     return { samples: res.samples, sampleRate: res.sampleRate, duration: res.duration };
   }
 
-  /** 用 AudioContext 播放采样；返回总时长。onTime 用于逐字焦点同步。 */
+  /** 用 AudioContext 播放采样；返回总时长。onTime 用于逐字焦点同步。
+   * 调用前必须已 await wakeAudio()；若上下文仍未 running，拒绝播放并报错，
+   * 绝不在 suspended 状态下 start（否则无声且 onended 永不触发）。 */
   private playSamples(
     samples: Float32Array,
     sampleRate: number,
     cb: SpeakCallbacks,
     token: number,
   ): number {
-    const ctx = this.ensureAudioContext();
+    const ctx = this.audioCtx;
     const duration = samples.length / sampleRate;
-    if (!ctx) {
-      cb.onError?.("no-audio-context");
+    if (!ctx || ctx.state !== "running") {
+      cb.onError?.("audio-suspended");
       return duration;
     }
     this.stopCurrentSource();
@@ -480,6 +590,7 @@ export class VoiceTts {
     const token = ++this.speakToken;
     this.stopCurrentSource();
     this.system.stop();
+    this.lastError = null;
     if (!this.enabled) return { ok: false, engine: "system", lang: "zh", duration: 0, fallback: false, reason: "disabled" };
     const clean = text.trim();
     if (!clean) return { ok: false, engine: "system", lang: "zh", duration: 0, fallback: false, reason: "empty" };
@@ -490,7 +601,20 @@ export class VoiceTts {
     // 用户在设置里明确选了“系统语音”：直接走系统通道（不是失败兜底）。
     if (voiceId === "system" || engine === "system") {
       this.usingSystemFallback = false;
+      this.lastEngineLabel = "系统语音";
+      this.emitDiagnostics();
       return this.speakViaSystem(clean, rate, lang, cb, token, false);
+    }
+    // v4：先唤醒音频上下文（手势内 await resume）。唤不醒则不硬播内置音频，
+    // 直接走系统语音兜底并记录原因——绝不静默无声。
+    const awake = await this.wakeAudio();
+    if (!awake) {
+      this.lastError = "音频上下文被浏览器暂停：请点按页面后重试";
+      this.lastEngineLabel = "系统语音";
+      this.usingSystemFallback = true;
+      this.onEngineChange?.(true);
+      this.emitDiagnostics();
+      return this.speakViaSystem(clean, rate, lang, cb, token, true);
     }
     try {
       const { samples, sampleRate, duration } = await this.generateBuiltIn(
@@ -504,7 +628,9 @@ export class VoiceTts {
         return { ok: false, engine, lang, duration, fallback: false, reason: "superseded" };
       }
       this.usingSystemFallback = false;
+      this.lastEngineLabel = engine === "kokoro" ? "Kokoro" : "Piper";
       this.onEngineChange?.(false);
+      this.emitDiagnostics();
       return await new Promise<SpeakResult>((resolve) => {
         this.pendingResolve = resolve;
         this.playSamples(samples, sampleRate, {
@@ -521,8 +647,11 @@ export class VoiceTts {
       });
     } catch (e) {
       // 内置引擎失败 → 系统语音兜底（不静默失败：标记 + 提示由界面展示）。
+      this.lastError = humanTtsReason(e);
+      this.lastEngineLabel = "系统语音";
       this.usingSystemFallback = true;
       this.onEngineChange?.(true);
+      this.emitDiagnostics();
       return this.speakViaSystem(clean, rate, lang, cb, token, true);
     }
   }

@@ -1,0 +1,96 @@
+// 焦点单步推进器测试（v4 §3）：node scripts/focus-stepper.test.ts
+// Node 24 可直接运行 .ts（类型擦除）；reader.ts 为纯逻辑，无 DOM 依赖。
+import {
+  FocusStepper,
+  splitFocusUnits,
+  stepToward,
+} from "../src/lib/reader.ts";
+
+let failures = 0;
+function check(name: string, cond: boolean, detail = "") {
+  if (cond) {
+    console.log(`  ok - ${name}`);
+  } else {
+    failures++;
+    console.log(`  FAIL - ${name} ${detail}`);
+  }
+}
+
+console.log("stepToward：");
+check("向前一次只走 1", stepToward(3, 10) === 4);
+check("向后一次只走 1", stepToward(10, 3) === 9);
+check("到达目标不动", stepToward(5, 5) === 5);
+check("相邻一步到位", stepToward(7, 8) === 8);
+
+console.log("FocusStepper 单步追赶：");
+{
+  const seen: number[] = [];
+  const s = new FocusStepper(100, (i) => seen.push(i));
+  s.reset(0);
+  seen.length = 0; // reset 自身触发一次 onStep，清掉
+  s.setTarget(50); // 目标一次跳 50 格
+  s.stop(); // 停掉定时器，手动 tick，测试可控
+  let ticks = 0;
+  while (s.tick() && ticks < 200) ticks++;
+  check("走到目标 50", s.current === 50, `current=${s.current}`);
+  check("共 50 步", ticks === 50, `ticks=${ticks}`);
+  const maxDelta = Math.max(...seen.slice(1).map((v, i) => Math.abs(v - seen[i])));
+  check("每步最多移动 1", maxDelta === 1, `maxDelta=${maxDelta}`);
+  check("单调递增无跳变", seen.every((v, i) => i === 0 || v === seen[i - 1] + 1));
+  s.dispose();
+}
+
+console.log("FocusStepper 3.0× 模拟（onTime 目标大跳）：");
+{
+  const seen: number[] = [];
+  const s = new FocusStepper(60, (i) => seen.push(i));
+  s.reset(0);
+  seen.length = 0;
+  // 模拟 3.0× 下 onTime 回调：目标 0 → 18 → 41 → 59（音频进度跳变）
+  for (const t of [18, 41, 59]) {
+    s.setTarget(t);
+    s.stop();
+    let guard = 0;
+    while (s.tick() && guard++ < 200) {
+      /* 手动追赶 */
+    }
+  }
+  check("最终到达 59", s.current === 59, `current=${s.current}`);
+  const maxDelta = Math.max(...seen.slice(1).map((v, i) => Math.abs(v - seen[i])));
+  check("全程每步最多移动 1", maxDelta === 1, `maxDelta=${maxDelta}`);
+  check("无跳段：覆盖全部中间单元", seen.length === 59, `seen=${seen.length}`);
+  s.dispose();
+}
+
+console.log("FocusStepper 换行 reset：");
+{
+  const s = new FocusStepper(20);
+  s.reset(0);
+  s.setTarget(15);
+  s.stop();
+  while (s.tick()) {
+    /* 走到 15 */
+  }
+  s.setTotal(8); // 换到只有 8 个单元的新行
+  s.reset(0);
+  check("换行后落在新行首字", s.current === 0 && s.target === 0);
+  check("新行总单元数已更新", s.total === 8);
+  s.dispose();
+}
+
+console.log("splitFocusUnits 回归：");
+{
+  const units = splitFocusUnits("意识是人脑的机能和属性，Hello world!");
+  check(
+    "中文逐字、英文逐词",
+    JSON.stringify(units) ===
+      JSON.stringify(["意", "识", "是", "人", "脑", "的", "机", "能", "和", "属", "性，", "Hello", "world!"]),
+    JSON.stringify(units),
+  );
+}
+
+if (failures > 0) {
+  console.log(`\n${failures} 项失败`);
+  process.exit(1);
+}
+console.log("\n全部通过");

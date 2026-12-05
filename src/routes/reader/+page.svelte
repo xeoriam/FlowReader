@@ -9,6 +9,7 @@
     charDelayMs,
     createMeasurer,
     DEFAULT_WPM,
+    FocusStepper,
     lineDurationSecs,
     nextReadable,
     splitFocusUnits,
@@ -18,8 +19,9 @@
     type CharStream,
   } from "$lib/reader";
   import { AMBIENCE_DEFS, AmbienceMixer, type AmbienceId } from "$lib/ambience";
-  import { VOICE_OPTIONS, VoiceTts, type LoadProgress, type TtsLang } from "$lib/tts";
+  import { VOICE_OPTIONS, VoiceTts, type LoadProgress, type TtsDiagnostics, type TtsLang } from "$lib/tts";
   import Icon from "$lib/Icon.svelte";
+  import Slider from "$lib/Slider.svelte";
   import type { IconName } from "$lib/icons";
   import type { FlowDocument, ReaderLine, ReviewNode } from "$lib/types";
 
@@ -40,7 +42,7 @@
   const VOICE_ZH_KEY = "flowreader-voice-zh";
   const VOICE_EN_KEY = "flowreader-voice-en";
 
-  // 氛围音图标（v3 §5：线条图标，emoji 全部去掉）
+  // 氛围音图标（v3 §5：线条图标，emoji 全部去掉；v4 补新声音图标）
   const AMB_ICON: Record<AmbienceId, IconName> = {
     rain: "rain",
     white: "white",
@@ -50,6 +52,15 @@
     fire: "fire",
     wind: "wind",
     forest: "forest",
+    river: "river",
+    cave: "cave",
+    night: "night",
+    desert: "desert",
+    city: "city",
+    dungeon: "dungeon",
+    roof: "roof",
+    cafe: "cafe",
+    storm: "storm",
   };
 
   // ---------- 状态 ----------
@@ -95,6 +106,10 @@
 
   // v3 §2：逐字焦点（当前行按字/词切分，焦点逐单元滑动）
   let focusUnit = $state(0);
+  // v4 §3：焦点单步推进器——目标再远也一次只走一个单元，绝不跳段。
+  const focusStepper = new FocusStepper(0, (i) => {
+    focusUnit = i;
+  });
 
   // v2 §4 + v3 §4：简约模式（单行传送带）
   let minimal = $state(false);
@@ -122,6 +137,12 @@
   voice.onEngineChange = (v) => {
     ttsFallback = v;
   };
+  // v4 §2：音频诊断行（引擎 / 模型 / 音频上下文 / 最近错误）。
+  let ttsDiag = $state<TtsDiagnostics | null>(null);
+  voice.onDiagnostics = (d) => {
+    ttsDiag = d;
+  };
+  let trialBusy = $state<string | null>(null);
 
   let viewportEl: HTMLDivElement | null = $state(null);
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -268,14 +289,15 @@
     }
   }
 
-  /** 非朗读模式：焦点按单元节拍滑动，播完本行停留时间后返回。 */
+  /** 非朗读模式：焦点按单元节拍滑动，播完本行停留时间后返回。
+   * 单步推进器同步（v4 §3）：每次只走一个单元。 */
   async function runUnitTicker(units: string[], totalMs: number, token: number) {
     const delays = units.map((u) => unitDelayMs(u, DEFAULT_WPM, speed));
     const sum = delays.reduce((a, b) => a + b, 0) || 1;
     const scale = totalMs / sum;
     for (let i = 0; i < units.length; i++) {
       if (token !== playToken || !playing) return;
-      focusUnit = i;
+      focusStepper.reset(i);
       await sleep(Math.max(20, delays[i] * scale));
     }
   }
@@ -287,17 +309,21 @@
         setPlaying(false);
         return;
       }
-      focusUnit = 0;
       const units = splitFocusUnits(line.text);
+      focusStepper.setTotal(units.length);
+      focusStepper.reset(0);
       const lineSecs =
         lineDurationSecs(line.text, DEFAULT_WPM, speed) + (line.isHeading ? 0.5 : 0);
       if (ttsOn) {
         const res = await voice.speak(line.text, speed, {
           onTime: (elapsed, duration) => {
             if (token !== playToken || units.length === 0) return;
-            focusUnit = Math.min(
-              units.length - 1,
-              Math.floor((elapsed / Math.max(0.01, duration)) * units.length),
+            // v4 §3：只把目标交给推进器，推进器逐个单步追上，绝不直接跳过去。
+            focusStepper.setTarget(
+              Math.min(
+                units.length - 1,
+                Math.floor((elapsed / Math.max(0.01, duration)) * units.length),
+              ),
             );
           },
         });
@@ -333,10 +359,11 @@
     if (v) {
       // 恢复上次会话的氛围音（需用户手势，播放键点按正好满足）。
       if (amb.rememberedIds.length > 0 && amb.activeIds.length === 0) {
-        amb.startAll();
-        ambActive = Object.fromEntries(
-          amb.activeIds.map((id) => [id, amb.volumeOf(id)]),
-        );
+        void amb.startAll().then(() => {
+          ambActive = Object.fromEntries(
+            amb.activeIds.map((id) => [id, amb.volumeOf(id)]),
+          );
+        });
       }
       const ni = nextReadable(lines, index);
       if (ni < 0) {
@@ -347,6 +374,7 @@
       restartLoop();
     } else {
       playToken++;
+      focusStepper.stop();
       voice.stop();
       void saveProgress();
     }
@@ -358,7 +386,7 @@
       playToken++;
       voice.stop();
       index = target;
-      focusUnit = 0;
+      focusStepper.reset(0);
       restartLoop();
       void saveProgress();
     }
@@ -372,14 +400,14 @@
       playToken++;
       voice.stop();
       index = li;
-      focusUnit = 0;
+      focusStepper.reset(0);
       restartLoop();
       void saveProgress();
     }
   }
 
-  // ---------- 氛围音（v2 §1） ----------
-  function toggleAmb(id: AmbienceId) {
+  // ---------- 氛围音（v2 §1，v4 §1：真实录音为主） ----------
+  async function toggleAmb(id: AmbienceId) {
     const label = AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id;
     if (amb.isActive(id)) {
       amb.stop(id);
@@ -388,12 +416,12 @@
       ambActive = next;
       showToast(`${label}已关闭`);
     } else {
-      const ok = amb.start(id);
+      const ok = await amb.toggle(id);
       if (ok) {
         ambActive = { ...ambActive, [id]: amb.volumeOf(id) };
         showToast(`${label}已打开`);
       } else {
-        showToast("氛围音启动失败：当前环境不支持音频");
+        showToast(`${label}启动失败：录音加载不到，请检查网络后重试`);
       }
     }
     void saveProgress();
@@ -417,6 +445,24 @@
     ttsOn = !ttsOn;
     voice.setEnabled(ttsOn);
     if (ttsOn && playing) restartLoop();
+  }
+
+  /** 试听指定音色（v4 §2）：点一下立即播放一句短样例，验证有没有声。 */
+  async function trialVoice(id: string) {
+    if (trialBusy) return;
+    trialBusy = id;
+    showToast("正在试听…");
+    const res = await voice.trial(id);
+    trialBusy = null;
+    if (res.ok) {
+      showToast(
+        res.engine === "system"
+          ? "试听出声（系统语音）"
+          : `试听出声（${res.engine === "kokoro" ? "Kokoro" : "Piper"}）`,
+      );
+    } else {
+      showToast(`试听失败：${res.reason ?? "未知原因"}，请看诊断行`);
+    }
   }
 
   function setTtsLang(pref: "auto" | "zh" | "en") {
@@ -656,6 +702,7 @@
 
   onDestroy(() => {
     playToken++;
+    focusStepper.dispose();
     voice.stop();
     clearCharTimer();
     amb.stopAll();
@@ -763,8 +810,17 @@
           <div class="bar"><span style="width: {ttsLoad.pct ?? 8}%"></span></div>
         </div>
       {/if}
-      {#if ttsFallback}
-        <p class="hint">当前为系统语音（内置音源加载失败或尚未下载完成）；可在字体面板里重选音色。</p>
+      {#if ttsOn}
+        <!-- v4 §2：音频诊断行——引擎 / 模型 / 音频上下文 / 最近错误，常驻 -->
+        <div class="diag">
+          <p>
+            朗读 · 引擎：{ttsDiag?.engine ?? "未开始"} ｜ 模型：{ttsDiag?.modelState ?? "未下载"} ｜ 音频：{ttsDiag?.audioState ?? "未创建"}
+          </p>
+          {#if ttsDiag?.lastError}
+            <p class="diag-err">{ttsDiag.lastError}</p>
+          {/if}
+          <p class="muted">请确认手机媒体音量已打开、未静音。点音色旁的“试听”可立即验证有没有声。</p>
+        </div>
       {/if}
 
       <!-- 流动阅读区：焦点行居中偏上，上下各两行渐隐；焦点逐字滑动 -->
@@ -822,17 +878,17 @@
             </button>
             <label class="ctl grow">
               倍速 {speed.toFixed(1)}× · 约 {wpmAtSpeed(DEFAULT_WPM, speed)} 字/分钟
-              <input
-                type="range"
-                min="0.5"
-                max="3"
-                step="0.1"
+              <Slider
                 bind:value={speed}
+                min={0.5}
+                max={3}
+                step={0.1}
+                format={(v) => `${v.toFixed(1)}×`}
+                label="倍速"
                 onchange={() => {
                   if (playing) restartLoop();
                   void saveProgress();
                 }}
-                aria-label="倍速"
               />
             </label>
           </div>
@@ -853,19 +909,20 @@
                 <Icon name="mute" size={15} />{ambMuted ? "取消静音" : "全部静音"}
               </button>
             </div>
+            <p class="amb-note muted">录音：SpritePilot CC0 真实录音 · 白/粉/棕噪音与咖啡馆、雷雨为合成</p>
             {#if Object.keys(ambActive).length > 0}
               <div class="vol-rows">
                 {#each Object.entries(ambActive) as [id, vol]}
                   <label class="vol-row">
                     {AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id}
-                    <input
-                      type="range"
-                      min="0"
-                      max="0.5"
-                      step="0.05"
+                    <Slider
                       value={vol}
-                      oninput={(e) => setAmbVol(id as AmbienceId, +e.currentTarget.value)}
-                      aria-label="{AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id}音量"
+                      min={0}
+                      max={0.5}
+                      step={0.05}
+                      format={(v) => `${Math.round((v / 0.5) * 100)}%`}
+                      label="{AMBIENCE_DEFS.find((d) => d.id === id)?.label ?? id}音量"
+                      oninput={(v) => setAmbVol(id as AmbienceId, v)}
                     />
                   </label>
                 {/each}
@@ -914,14 +971,14 @@
                   </div>
                   <label class="ctl">
                     字号 {fontSize}px
-                    <input
-                      type="range"
-                      min="18"
-                      max="30"
-                      step="1"
+                    <Slider
                       bind:value={fontSize}
+                      min={18}
+                      max={30}
+                      step={1}
+                      format={(v) => `${v}px`}
+                      label="字号"
                       onchange={rewrap}
-                      aria-label="字号"
                     />
                   </label>
                   <div class="lang-row">
@@ -941,13 +998,22 @@
                     <div class="lang-row">
                       <span class="muted">中文</span>
                       {#each VOICE_OPTIONS.filter((v) => v.lang === "zh") as v}
-                        <button
-                          class="capsule sm"
-                          class:on={ttsVoiceZh === v.id}
-                          onclick={() => setVoice("zh", v.id)}
-                        >
-                          {v.label}
-                        </button>
+                        <span class="voice-pick">
+                          <button
+                            class="capsule sm"
+                            class:on={ttsVoiceZh === v.id}
+                            onclick={() => setVoice("zh", v.id)}
+                          >
+                            {v.label}
+                          </button>
+                          <button
+                            class="capsule sm ghost"
+                            disabled={trialBusy === v.id}
+                            onclick={() => trialVoice(v.id)}
+                          >
+                            {trialBusy === v.id ? "试听中…" : "试听"}
+                          </button>
+                        </span>
                       {/each}
                       <button
                         class="capsule sm"
@@ -960,13 +1026,22 @@
                     <div class="lang-row">
                       <span class="muted">英文</span>
                       {#each VOICE_OPTIONS.filter((v) => v.lang === "en") as v}
-                        <button
-                          class="capsule sm"
-                          class:on={ttsVoiceEn === v.id}
-                          onclick={() => setVoice("en", v.id)}
-                        >
-                          {v.label}
-                        </button>
+                        <span class="voice-pick">
+                          <button
+                            class="capsule sm"
+                            class:on={ttsVoiceEn === v.id}
+                            onclick={() => setVoice("en", v.id)}
+                          >
+                            {v.label}
+                          </button>
+                          <button
+                            class="capsule sm ghost"
+                            disabled={trialBusy === v.id}
+                            onclick={() => trialVoice(v.id)}
+                          >
+                            {trialBusy === v.id ? "试听中…" : "试听"}
+                          </button>
+                        </span>
                       {/each}
                       <button
                         class="capsule sm"
@@ -1172,6 +1247,42 @@
     padding: 10px 14px;
     font-size: 14px;
     margin: 0 0 12px;
+  }
+
+  /* v4 §2：音频诊断行——引擎 / 模型 / 音频上下文 / 最近错误，常驻 */
+  .diag {
+    background: var(--surface-1);
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--text-2);
+    line-height: 1.7;
+  }
+
+  .diag p {
+    margin: 0;
+  }
+
+  .diag-err {
+    color: #c2410c;
+  }
+
+  /* 音色选择 + 试听按钮组 */
+  .voice-pick {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .capsule.ghost {
+    background: none;
+    border: 1px solid var(--surface-3);
+    color: var(--text-2);
+  }
+
+  .amb-note {
+    margin: 0;
   }
 
   /* 模型下载进度条 */
@@ -1485,11 +1596,6 @@
 
   .ctl.grow {
     flex: 1;
-  }
-
-  input[type="range"] {
-    width: 100%;
-    accent-color: var(--accent);
   }
 
   /* 氛围音小圆片横排（Moodist 风格） */

@@ -117,6 +117,81 @@ export function unitDelayMs(unit: string, wpm: number, speed: number): number {
   return Math.max(30, total);
 }
 
+// ---------- 专注焦点单步推进器（v4 §3）：每次只前进一个单元，绝不跳段 ----------
+
+/** 向目标走一步（单步不变量：无论目标多远，一次只动一个单元）。 */
+export function stepToward(current: number, target: number): number {
+  if (current === target) return current;
+  return current + Math.sign(target - current);
+}
+
+/**
+ * 焦点推进器：目标位置由 TTS 音频进度或节拍器算出，推进器内部以固定节拍
+ * （默认 40ms 一步）逐个单步追上目标，绝不直接跳到目标位置。
+ * 音频进度领先时，焦点用“连续单步快进”追上（用户能看到它在走）；
+ * 换行/换段时用 reset() 落在新行首字——这是换行，不是段内跳过。
+ */
+export class FocusStepper {
+  current = 0;
+  target = 0;
+  total = 0;
+  stepMs = 40;
+  onStep: ((index: number) => void) | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(total: number, onStep?: (index: number) => void) {
+    this.total = Math.max(0, total);
+    this.onStep = onStep ?? null;
+  }
+
+  private clamp(i: number): number {
+    return Math.min(Math.max(0, i), Math.max(0, this.total - 1));
+  }
+
+  setTotal(total: number) {
+    this.total = Math.max(0, total);
+    this.current = this.clamp(this.current);
+    this.target = this.clamp(this.target);
+  }
+
+  setTarget(i: number) {
+    this.target = this.clamp(i);
+    if (this.current !== this.target) this.start();
+  }
+
+  reset(index = 0) {
+    this.stop();
+    this.current = this.clamp(index);
+    this.target = this.current;
+    this.onStep?.(this.current);
+  }
+
+  /** 同步单步：向目标走一步（定时器与测试共用）。返回是否移动了。 */
+  tick(): boolean {
+    if (this.current === this.target) return false;
+    this.current = stepToward(this.current, this.target);
+    this.onStep?.(this.current);
+    if (this.current === this.target) this.stop();
+    return true;
+  }
+
+  start() {
+    if (this.timer) return;
+    this.timer = setInterval(() => this.tick(), this.stepMs);
+  }
+
+  stop() {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  dispose() {
+    this.stop();
+  }
+}
+
 // ---------- 简约模式：整章文字连续流动（不按段落分页） ----------
 
 /** 连续字符流：整章文字拼成一条带子，每个字符记所属段落下标。 */

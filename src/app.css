@@ -15,10 +15,10 @@
   --text-2: #6b6b66; /* 次要文字 */
   --text-3: #a3a3a0; /* 占位/辅助文字 */
 
-  /* 唯一强调色：高饱和橙，只用于激活态 */
-  --accent: #ff5c00;
-  --accent-soft: #fff1e8; /* 激活态的浅底 */
-  --accent-text: #ff5c00;
+  /* 唯一强调色：柔和橙（v4 降饱和），只用于激活态 */
+  --accent: #ff7a45;
+  --accent-soft: #fff3ed; /* 激活态的浅底 */
+  --accent-text: #ff7a45;
 
   /* 圆角与间距 */
   --radius-lg: 24px; /* 大卡片 */
