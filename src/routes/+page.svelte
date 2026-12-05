@@ -100,9 +100,9 @@
       <p class="muted">约 {Math.round(220 * speed)} 字 / 分钟</p>
     </article>
 
-    <!-- 白噪音 -->
+    <!-- 氛围音 -->
     <article class="bento">
-      <p class="eyebrow"><Icon name="rain" size={14} /> 白噪音</p>
+      <p class="eyebrow"><Icon name="rain" size={14} /> 氛围音</p>
       <p class="big">{noise ? "雨声 · 开" : "已关闭"}</p>
       <button onclick={() => (noise = !noise)}>{noise ? "关闭" : "开启"}</button>
     </article>

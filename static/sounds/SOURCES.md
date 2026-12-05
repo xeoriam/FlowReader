@@ -1,8 +1,10 @@
-# FlowReader 氛围音录音来源（v4）
+# FlowReader 氛围音录音来源（v4.1）
 
-本目录的 12 首真实录音全部来自 **SpritePilot 环境音组**，其余声音为程序化合成（见下表）。
+本目录的 14 首录音全部为真实录音，无合成音（v4.1 起白/粉/棕噪音、合成版咖啡馆/雷雨已全部下架）。
 
-## 真实录音（CC0 1.0，公共领域）
+## 真实录音
+
+### SpritePilot 环境音组（CC0 1.0，公共领域）——12 首
 
 - **来源页面**：https://spritepilot.com/free-game-assets/sound-effects/ambient
 - **下载包**：https://spritepilot.com/free-assets/sound-effects/ambient/spritepilot-sound-effects-ambient.zip?v=b75wv
@@ -27,17 +29,23 @@
 
 > 注：SpritePilot 页面提示 MP3 有少量编码填充（接缝处可能有极轻微停顿），本应用用双声源交叉淡化循环消除接缝；WAV/OGG 原文件在下载包中，未随仓库分发。
 
-## 程序化合成（无录音文件、无版权问题）
+### 咖啡馆（Public Domain Mark 1.0）——1 首
 
-以下声音仍由 Web Audio API 实时合成，界面如实标注“合成”：
+- **来源**：archive.org  identifier `aporee_61003_70128`
+- **标题**：Carrer del Rosari, 1, 03517 Beniardà, Alicante, Hiszpania - Cafe ambience
+- **下载直链**：https://archive.org/download/aporee_61003_70128/whistler.mp3
+- **许可**：Public Domain Mark 1.0（https://creativecommons.org/publicdomain/mark/1.0/ ，该录音已进入公共领域，可自由使用、无需署名）
+- **文件**：`cafe.mp3`——原文件 270 秒、10,806,378 字节，2026-12-05 下载并 ffprobe 核验可解码；为控制体积，截取原文件第 60–120 秒、重编码为 160kbps MP3（60 秒、1,201,584 字节），截取不改变录音性质。
 
-| 声音 | 原因 |
-|---|---|
-| 白噪音 / 粉红噪音 / 棕噪音 | 噪声本身无版权问题，合成即足够 |
-| 咖啡馆 | SpritePilot 无现成单首，暂保留合成（雨声+人声嘈杂的程序化近似），不虚构来源 |
-| 雷雨 | SpritePilot 无现成单首，暂保留合成（雨声低通 + 随机低频轰鸣），不虚构来源 |
+### 雷雨（CC0 1.0）——1 首
+
+- **来源**：archive.org  identifier `rain-sounds-gentle-rain-thunderstorms`（合集许可 CC0 1.0）
+- **标题**：Rain Sounds, Gentle Rain, Thunderstorms
+- **下载直链**：https://archive.org/download/rain-sounds-gentle-rain-thunderstorms/rain-and-thunder-nature-sounds-7803.mp3
+- **许可**：CC0 1.0 Universal（https://creativecommons.org/publicdomain/zero/1.0/ ，合集 licenseurl 核验）
+- **文件**：`storm.mp3`——原文件完整下载，未剪辑：58.8 秒、1,881,652 字节，2026-12-05 下载并 ffprobe 核验可解码。
 
 ## 备选来源（未采用，仅记录）
 
-- archive.org CC0 合集（直链 `https://archive.org/download/<id>/<文件名>`，如 rain-sounds-gentle-rain-thunderstorms、ocean-sea-sounds、CricketsAndFrogs、FireFavorite）
 - Pixabay 音效（Pixabay Content License，可商用、无需署名，如 Soft Rain 111154、Ocean Waves 112906/111362、Birds Forest Morning 15924、Campfire 119594）
+- Freesound CC0 录音（下载需登录账号，本次未采用）

@@ -42,12 +42,9 @@
   const VOICE_ZH_KEY = "flowreader-voice-zh";
   const VOICE_EN_KEY = "flowreader-voice-en";
 
-  // 氛围音图标（v3 §5：线条图标，emoji 全部去掉；v4 补新声音图标）
+  // 氛围音图标（v3 §5：线条图标，emoji 全部去掉；v4 补新声音图标；v4.1 下架噪声类图标）
   const AMB_ICON: Record<AmbienceId, IconName> = {
     rain: "rain",
-    white: "white",
-    pink: "pink",
-    brown: "brown",
     ocean: "ocean",
     fire: "fire",
     wind: "wind",
@@ -909,7 +906,7 @@
                 <Icon name="mute" size={15} />{ambMuted ? "取消静音" : "全部静音"}
               </button>
             </div>
-            <p class="amb-note muted">录音：SpritePilot CC0 真实录音 · 白/粉/棕噪音与咖啡馆、雷雨为合成</p>
+            <p class="amb-note muted">14 首全部为真实录音 · CC0 / 公共领域</p>
             {#if Object.keys(ambActive).length > 0}
               <div class="vol-rows">
                 {#each Object.entries(ambActive) as [id, vol]}

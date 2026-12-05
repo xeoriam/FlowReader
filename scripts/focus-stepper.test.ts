@@ -78,14 +78,43 @@ console.log("FocusStepper 换行 reset：");
   s.dispose();
 }
 
-console.log("splitFocusUnits 回归：");
+console.log("splitFocusUnits 回归（v4.1 §2：中文每单元 1–2 字）：");
 {
   const units = splitFocusUnits("意识是人脑的机能和属性，Hello world!");
   check(
-    "中文逐字、英文逐词",
+    "中文按词切 1–2 字、英文逐词",
     JSON.stringify(units) ===
-      JSON.stringify(["意", "识", "是", "人", "脑", "的", "机", "能", "和", "属", "性，", "Hello", "world!"]),
+      JSON.stringify(["意识", "是", "人脑", "的", "机能", "和", "属性，", "Hello", "world!"]),
     JSON.stringify(units),
+  );
+  const units2 = splitFocusUnits("世界是物质的，物质是运动的。");
+  check(
+    "第二例按词切分",
+    JSON.stringify(units2) ===
+      JSON.stringify(["世界", "是", "物质", "的，", "物质", "是", "运动", "的。"]),
+    JSON.stringify(units2),
+  );
+  // 硬性不变量：任一单元的中文字数 ≤ 2（长段落抽查，含政治笔记原文）。
+  const para =
+    "物质是标志客观实在的哲学范畴，这种客观实在是人通过感觉感知的，它不依赖于我们的感觉而存在，为我们的感觉所复写、摄影、反映。";
+  const units3 = splitFocusUnits(para);
+  const cjkCount = (u: string) => [...u].filter((c) => /[\u4e00-\u9fff]/.test(c)).length;
+  check(
+    "长段落每单元最多 2 个中文字",
+    units3.every((u) => cjkCount(u) <= 2),
+    JSON.stringify(units3),
+  );
+  check(
+    "长段落无单元丢失文字",
+    units3.join("").replace(/，|。|、/g, "") === para.replace(/，|。|、/g, ""),
+    `joined=${units3.join("")}`,
+  );
+  const en = splitFocusUnits("Hello world, this is a test.");
+  check(
+    "英文每次一个单词",
+    JSON.stringify(en) ===
+      JSON.stringify(["Hello", "world,", "this", "is", "a", "test."]),
+    JSON.stringify(en),
   );
 }
 
