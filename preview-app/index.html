@@ -1,0 +1,2316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<link rel="preload" as="image" href="assets/splash-cat.png">
+<title>FlowReader 4.3 预览</title>
+<style>
+:root{
+  --bg:#F2F2F4; --surface:#FFFFFF; --surface2:#F7F7F8; --surface3:#EFEFEF;
+  --ink:#17171A; --ink2:#6F6F78; --ink3:#9A9AA3;
+  --line:#ECECF0; --accent:#FF7A45; --accent-soft:#FFF3ED; --accent-ink:#B4532A;
+  --green:#0E9F6E; --radius:24px;
+  --shadow:0 20px 60px rgba(0,0,0,.10),0 2px 10px rgba(0,0,0,.05);
+}
+*{box-sizing:border-box} html,body{margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+button{font-family:inherit;cursor:pointer;border:0;background:none;color:inherit}
+button:focus-visible,[tabindex]:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+select{font-family:inherit}
+svg{display:block}
+
+/* ===== Line icons ===== */
+.ic{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:20px;height:20px}
+.ic svg{width:100%;height:100%}
+.tab .ic{width:21px;height:21px}
+.icon-btn .ic{width:18px;height:18px}
+.play .ic{width:20px;height:20px}
+.chip .ic{width:15px;height:15px}
+.mini .icon .ic{width:19px;height:19px}
+.sound-tile .ic{width:23px;height:23px}
+.mini-ball .ic{width:16px;height:16px}
+.mini-menu .ic{width:16px;height:16px}
+.node-dot .ic{width:13px;height:13px}
+.hero .cta .ic{width:16px;height:16px}
+.cb-tag .ic{width:12px;height:12px}
+.chapter .nodes .ic{width:11px;height:11px}
+.side-ic{display:inline-flex;width:30px;height:30px;border-radius:9px;background:var(--accent-soft);color:var(--accent-ink);align-items:center;justify-content:center;margin-bottom:6px}
+.side-ic .ic{width:17px;height:17px}
+
+/* ===== Layout ===== */
+.stage{min-height:100dvh;display:flex;align-items:flex-start;justify-content:center;gap:28px;padding:28px 16px 40px}
+.side{display:none}
+@media(min-width:980px){
+  .stage{align-items:center;padding:36px 24px}
+  .side{display:block;width:300px;flex-shrink:0}
+  .side h2{font-size:28px;line-height:1.25;margin:0 0 12px;letter-spacing:-.02em}
+  .side p{color:var(--ink2);line-height:1.7;font-size:15px;margin:0 0 20px}
+  .side ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+  .side li{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:12px 14px;font-size:14px;line-height:1.5}
+  .side li b{display:block;font-size:14px;margin-bottom:2px}
+  .side li span{color:var(--ink2);font-size:13px}
+  .side .kbd{margin-top:20px;font-size:13px;color:var(--ink2);line-height:1.7}
+}
+.phone{width:100%;max-width:420px;background:var(--surface);border-radius:0;overflow:hidden;position:relative;display:flex;flex-direction:column;transition:max-width .35s ease}
+@media(min-width:640px){.phone{border-radius:36px;box-shadow:var(--shadow);border:1px solid var(--line);height:min(860px,calc(100dvh - 72px));min-height:640px}}
+@media(max-width:639px){.stage{padding:0}.phone{height:100dvh}}
+/* Landscape preview (desktop toggle) */
+@media(min-width:700px){
+  .phone.landscape{max-width:880px;height:min(520px,calc(100dvh - 72px));min-height:0}
+  .phone.landscape .reader-scroll{padding:16px 40px 24px}
+  .phone.landscape .home-head h1{font-size:22px}
+  .phone.landscape .line-track{font-size:27px}
+}
+/* Real-device landscape */
+@media(orientation:landscape) and (max-height:560px){
+  .stage{padding:0}
+  .phone{height:100dvh;max-width:none;border-radius:0}
+  .reader-top{padding:8px 14px 6px}
+  .reader-scroll{padding:14px 32px 20px}
+  .dock{padding:8px 14px calc(8px + env(safe-area-inset-bottom))}
+  .home-head{padding:12px 20px 2px}
+  .pad{padding:10px 16px 16px}
+  .line-track{font-size:25px}
+}
+
+/* ===== Views ===== */
+.view{display:none;flex-direction:column;flex:1;min-height:0}
+.view.active{display:flex}
+.scroll{overflow-y:auto;overflow-x:hidden;flex:1;min-height:0;scrollbar-width:none;position:relative}
+.scroll::-webkit-scrollbar{display:none}
+
+/* ===== Home ===== */
+.home-head{padding:22px 20px 6px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.home-head .date{font-size:13px;color:var(--ink2);font-weight:500}
+.home-head h1{font-size:26px;line-height:1.3;margin:4px 0 0;letter-spacing:-.02em;font-weight:900}
+.avatar{width:40px;height:40px;border-radius:50%;background:var(--ink);color:#fff;display:grid;place-items:center;font-weight:900;font-size:15px;flex-shrink:0}
+.pad{padding:14px 16px 24px;display:grid;gap:12px}
+.pad>*{min-width:0}
+.card{background:var(--surface2);border-radius:var(--radius);padding:18px}
+.hero{background:var(--ink);color:#fff;border-radius:28px;padding:20px;position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;right:-30px;top:-30px;width:150px;height:150px;border-radius:50%;background:var(--accent);opacity:.9}
+.hero .tag{display:inline-flex;background:rgba(255,255,255,.14);padding:5px 10px;border-radius:999px;font-size:12px;font-weight:700;position:relative;z-index:1}
+.hero h3{font-size:21px;line-height:1.4;margin:12px 0 6px;position:relative;z-index:1;max-width:85%}
+.hero p{margin:0;color:rgba(255,255,255,.72);font-size:13px;line-height:1.6;position:relative;z-index:1}
+.progress{height:7px;background:rgba(255,255,255,.18);border-radius:99px;margin:16px 0 8px;overflow:hidden;position:relative;z-index:1}
+.progress i{display:block;height:100%;width:2%;background:var(--accent);border-radius:99px}
+.hero .meta{display:flex;justify-content:space-between;font-size:12px;color:rgba(255,255,255,.75);position:relative;z-index:1}
+.hero .cta{margin-top:16px;width:100%;background:var(--accent);color:#fff;border-radius:14px;padding:12px;font-size:15px;font-weight:900;display:flex;align-items:center;justify-content:center;gap:8px;position:relative;z-index:1;min-height:46px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.mini{min-height:104px;display:flex;flex-direction:column;justify-content:space-between;text-align:left;width:100%}
+.mini .icon{width:34px;height:34px;border-radius:11px;display:grid;place-items:center}
+.mini b{font-size:14px;display:block}
+.mini span{font-size:12px;color:var(--ink2);line-height:1.5;display:block;margin-top:3px}
+.mini .icon+span{margin-top:0}
+.section-title{display:flex;justify-content:space-between;align-items:center;padding:4px 4px 0}
+.section-title h4{margin:0;font-size:16px}
+.section-title span{color:var(--ink3);font-size:12px}
+.chapter{display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-radius:18px;padding:12px 14px;min-height:56px}
+.chapter+.chapter{margin-top:8px}
+.ch-num{width:38px;height:38px;border-radius:12px;background:var(--surface2);display:grid;place-items:center;font-weight:900;font-size:13px;flex-shrink:0}
+.chapter .ct{flex:1;min-width:0}
+.chapter .ct b{font-size:14px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chapter .ct span{font-size:12px;color:var(--ink2)}
+.chapter .nodes{font-size:11px;font-weight:700;color:var(--accent-ink);background:var(--accent-soft);border-radius:999px;padding:4px 8px;flex-shrink:0;display:inline-flex;align-items:center;gap:4px}
+
+/* bottom nav */
+.tabbar{border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,1fr);padding:6px 8px calc(6px + env(safe-area-inset-bottom));background:#fff}
+.tab{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--ink3);padding:4px 0;border-radius:12px;min-height:46px;justify-content:center}
+.tab.on{color:var(--accent);font-weight:700}
+
+/* ===== Reader ===== */
+.reader-top{padding:10px 12px 8px;border-bottom:1px solid var(--line);background:#fff;z-index:5}
+.reader-top .row{display:flex;align-items:center;gap:8px}
+.icon-btn{width:36px;height:36px;border-radius:50%;background:var(--surface2);display:grid;place-items:center;flex-shrink:0;color:var(--ink)}
+.icon-btn.on{background:var(--ink);color:#fff}
+.reader-top .rt{flex:1;min-width:0;text-align:center}
+.reader-top .rt b{font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reader-top .rt span{font-size:11px;color:var(--ink2)}
+.r-progress{height:3px;background:var(--surface3);border-radius:99px;margin-top:8px;overflow:hidden}
+.r-progress i{display:block;height:100%;width:0%;background:var(--accent);border-radius:99px;transition:width .5s ease}
+.reader-scroll{padding:24px 24px 40px}
+.chapter-label{font-size:12px;font-weight:700;color:var(--accent);letter-spacing:.08em;margin-bottom:8px}
+.reader-scroll h2{font-size:21px;line-height:1.4;margin:0 0 6px}
+.reader-scroll .sub{color:var(--ink2);font-size:12px;margin-bottom:22px}
+.para{font-size:18px;line-height:1.95;word-spacing:.1em;margin:0 0 20px;color:var(--ink);opacity:.22;transform:translateY(6px);transition:opacity .6s ease,transform .6s ease,background .3s;border-radius:12px;padding:6px 8px;margin-left:-8px;margin-right:-8px;cursor:pointer}
+.para.seen{opacity:.48;transform:none}
+.para.current{opacity:1;transform:none;background:var(--accent-soft)}
+.para .key{font-weight:700;text-decoration:underline;text-decoration-color:var(--accent);text-decoration-thickness:2px;text-underline-offset:4px}
+.para .en-note{font-size:11px;color:var(--accent-ink);font-weight:700;display:block;margin-bottom:2px}
+/* Per-word focus: the sliding block lives inside the text */
+.u{border-radius:5px;padding:1px 1px;margin:0 -1px;transition:background .18s ease,color .18s ease,box-shadow .18s ease}
+.u.read{color:var(--ink3)}
+.u.cur{background:var(--accent);color:#fff;font-weight:700;box-shadow:0 3px 10px rgba(255,122,69,.35)}
+#view-reader.font-serif .para,#view-reader.font-serif .reader-scroll h2,#view-reader.font-serif .line-track{font-family:Georgia,"Times New Roman",serif}
+#view-reader.font-kai .para,#view-reader.font-kai .reader-scroll h2,#view-reader.font-kai .line-track{font-family:"Segoe Print","Bradley Hand","Comic Sans MS",cursive}
+#view-reader.font-round .para,#view-reader.font-round .reader-scroll h2,#view-reader.font-round .line-track{font-family:ui-rounded,"SF Pro Rounded",system-ui,sans-serif}
+.end-note{text-align:center;color:var(--ink3);font-size:13px;padding:18px 0 6px}
+
+/* Chart block */
+.chart-block{background:var(--surface2);border:1px solid var(--line);border-radius:18px;padding:14px 16px;margin:0 0 20px}
+.chart-block .cb-tag{font-size:11px;font-weight:700;color:var(--accent-ink);background:var(--accent-soft);display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;margin-bottom:10px}
+.chart-block table{width:100%;border-collapse:collapse;font-size:13px}
+.chart-block th,.chart-block td{border:1px solid var(--line);padding:8px 10px;text-align:left;background:#fff}
+.chart-block th{background:var(--surface3);font-weight:700}
+.chart-block .cb-cap{font-size:12px;color:var(--ink2);margin-top:8px}
+
+/* Review-node rail */
+.node-rail{position:absolute;right:8px;top:110px;display:none;flex-direction:column;gap:10px;z-index:6}
+#view-reader.active .node-rail{display:flex}
+.phone.minimal .node-rail{display:none}
+.node-dot{width:26px;height:26px;border-radius:50%;background:#fff;border:1px solid var(--line);box-shadow:0 2px 8px rgba(0,0,0,.08);display:grid;place-items:center;position:relative;color:var(--ink2)}
+.node-dot .nl{position:absolute;right:32px;top:50%;transform:translateY(-50%);background:var(--ink);color:#fff;font-size:11px;padding:4px 8px;border-radius:8px;white-space:nowrap;opacity:0;pointer-events:none;transition:.2s}
+.node-dot:hover .nl,.node-dot:focus-visible .nl{opacity:1}
+
+/* control dock */
+.dock{border-top:1px solid var(--line);background:#fff;padding:8px 12px calc(10px + env(safe-area-inset-bottom));position:relative;z-index:8}
+.dock-row{display:flex;align-items:center;gap:10px}
+.play{width:46px;height:46px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex-shrink:0;box-shadow:0 6px 16px rgba(255,122,69,.3)}
+.play:active{transform:scale(.96)}
+.dock .grow{flex:1;min-width:0}
+.dock label{font-size:11px;color:var(--ink2);font-weight:700;display:flex;justify-content:space-between;margin-bottom:0}
+.dock label output{color:var(--accent);font-weight:900}
+.slider{position:relative;width:100%;height:28px;display:flex;align-items:center}
+.slider .tick{position:absolute;top:50%;width:3px;height:3px;border-radius:50%;background:var(--surface3);transform:translateY(-50%);pointer-events:none;z-index:1}
+.slider .tick.s{left:1px}.slider .tick.e{right:1px}
+.slider .bubble{position:absolute;left:var(--bl,50%);bottom:calc(100% - 2px);transform:translateX(-50%) translateY(3px);background:var(--ink);color:#fff;font-size:12px;line-height:1;padding:5px 8px;border-radius:999px;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .15s ease,transform .15s ease;z-index:6}
+.slider.show-b .bubble{opacity:1;transform:translateX(-50%) translateY(0)}
+.slider input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:28px;background:transparent;margin:0;cursor:pointer}
+.slider input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:linear-gradient(to right,#FFB08A 0%,var(--accent) var(--fill,50%),var(--surface3) var(--fill,50%))}
+.slider input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;border:1.5px solid var(--accent);box-shadow:0 1px 4px rgba(0,0,0,.18);margin-top:-6.5px;transition:transform .15s ease,box-shadow .15s ease}
+.slider.drag input[type=range]::-webkit-slider-thumb,.slider input[type=range]:active::-webkit-slider-thumb{transform:scale(1.25);box-shadow:0 2px 8px rgba(0,0,0,.22)}
+.slider input[type=range]::-moz-range-track{height:3px;border-radius:2px;background:var(--surface3)}
+.slider input[type=range]::-moz-range-progress{height:3px;border-radius:2px;background:linear-gradient(to right,#FFB08A,var(--accent))}
+.slider input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:#fff;border:1.5px solid var(--accent);box-shadow:0 1px 4px rgba(0,0,0,.18);transition:transform .15s ease}
+.slider.drag input[type=range]::-moz-range-thumb{transform:scale(1.25)}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:6px 0 0;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex-shrink:0;border:1px solid var(--line);background:var(--surface2);border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;min-height:32px;display:inline-flex;align-items:center;gap:5px}
+.chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.chip.on-orange{background:var(--accent);color:#fff;border-color:var(--accent)}
+
+/* Expandable panels: tapping elsewhere collapses them (max-height transition) */
+.panel{max-height:0;opacity:0;overflow:hidden;transition:max-height .22s ease,opacity .18s ease,padding .22s ease,margin .22s ease;padding-top:0;margin-top:0;border-top:1px dashed transparent}
+.panel.open{max-height:460px;opacity:1;overflow-y:auto;padding-top:10px;margin-top:8px;border-top-color:var(--line);scrollbar-width:none}
+.panel::-webkit-scrollbar{display:none}
+.panel h5{margin:2px 0 8px;font-size:12px;color:var(--ink2);display:flex;justify-content:space-between;align-items:center}
+.panel h5 .vol{display:flex;align-items:center;gap:6px;font-weight:500}
+.panel h5 .vol .slider{width:96px}
+.sound-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.sound-tile{background:var(--surface2);border:1px solid var(--line);border-radius:14px;padding:9px 2px 7px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;font-weight:600;min-height:58px;color:var(--ink)}
+.sound-tile.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-ink)}
+.sound-tile .hint2{font-size:9px;font-weight:500;color:var(--ink3);line-height:1.2}
+.sound-tile.on .hint2{color:var(--accent-ink)}
+.trial-btn{background:var(--surface2);border:1px solid var(--line);font-size:12px;font-weight:700;border-radius:999px;padding:7px 12px;min-height:32px;flex-shrink:0}
+.diag{font-size:11px;color:var(--ink2);background:var(--surface2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;margin-top:9px;line-height:1.6;word-break:break-all}
+.panel .hint{font-size:11px;color:var(--ink3);margin-top:8px;line-height:1.5}
+.seg{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.seg button{background:var(--surface2);border-radius:10px;padding:8px 2px;font-size:12px;font-weight:600;min-height:36px}
+.seg button.on{background:var(--accent);color:#fff}
+.seg3{grid-template-columns:repeat(3,1fr)}
+.seg2{grid-template-columns:repeat(2,1fr)}
+.voice-select{width:100%;margin-top:8px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);font-size:13px;min-height:40px;color:var(--ink)}
+/* Built-in voices */
+.src-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 0 2px}
+.src-info{min-width:0}
+.src-info b{font-size:13px;display:block}
+.src-info span{font-size:11px;color:var(--ink2);display:block;line-height:1.5}
+.dl-btn{background:var(--ink);color:#fff;font-size:12px;font-weight:700;border-radius:999px;padding:7px 14px;min-height:32px;flex-shrink:0}
+.dl-btn.done{background:var(--surface3);color:var(--ink2)}
+.dl-track{height:4px;background:var(--surface3);border-radius:99px;overflow:hidden;display:none;margin:5px 0 2px}
+.dl-track.show{display:block}
+.dl-track i{display:block;height:100%;width:0%;background:var(--accent);transition:width .2s}
+.fld{display:block;font-size:12px;color:var(--ink2);font-weight:600;margin-top:9px}
+.fld select{width:100%;margin-top:4px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);font-size:13px;min-height:38px;color:var(--ink)}
+.engine-status{font-size:11px;color:var(--accent-ink);background:var(--accent-soft);border-radius:10px;padding:7px 10px;margin-top:9px;line-height:1.55}
+
+/* ===== Minimal mode: strictly one line ===== */
+.phone.minimal .reader-top,.phone.minimal .dock{display:none}
+.phone.minimal .scroll{visibility:hidden}
+.minimal-stage{position:absolute;inset:0;display:none;align-items:center;background:var(--surface);z-index:20}
+.phone.minimal .minimal-stage{display:flex}
+.line-viewport{flex:1;min-width:0;overflow:hidden;-webkit-mask-image:linear-gradient(90deg,transparent,#000 7%,#000 93%,transparent);mask-image:linear-gradient(90deg,transparent,#000 7%,#000 93%,transparent)}
+.line-track{position:relative;display:inline-flex;align-items:baseline;white-space:nowrap;font-size:22px;line-height:1.6;color:var(--ink3);will-change:transform;transition-property:transform;transition-timing-function:ease}
+.line-unit{border-radius:5px;padding:1px 1px;transition:color .3s,background .3s}
+.line-unit.read{color:var(--ink2)}
+.line-unit.cur{background:var(--accent);color:#fff;font-weight:700;box-shadow:0 3px 10px rgba(255,122,69,.35)}
+.line-sep{display:inline-block;width:2.4em;flex-shrink:0}
+.line-progress{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--surface3)}
+.line-progress i{display:block;height:100%;background:var(--accent);width:0%}
+.mini-ball{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:34px;height:34px;border-radius:50%;background:var(--ink);color:#fff;display:none;place-items:center;z-index:30;box-shadow:0 6px 18px rgba(0,0,0,.3);opacity:.55;touch-action:none;cursor:grab;transition:opacity .25s ease}
+.mini-ball.faded{opacity:.13}
+.mini-ball:active{cursor:grabbing}
+.ball-tab{position:absolute;right:0;top:50%;transform:translateY(-50%);width:14px;height:58px;border-radius:8px 0 0 8px;background:var(--ink);opacity:.45;display:none;z-index:30;padding:0}
+.phone.minimal .ball-tab.show{display:block}
+.phone.minimal .mini-ball{display:grid}
+.mini-menu{position:absolute;right:52px;top:50%;transform:translateY(-50%);background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);padding:6px;display:none;flex-direction:column;gap:2px;z-index:30;min-width:138px}
+.mini-menu.open{display:flex}
+.mini-menu button{text-align:left;padding:9px 12px;border-radius:10px;font-size:13px;font-weight:600;min-height:38px;display:flex;align-items:center;gap:8px}
+.mini-menu button:hover{background:var(--surface2)}
+.mini-menu button.on{color:var(--accent)}
+
+.toast{position:absolute;left:50%;bottom:170px;transform:translateX(-50%) translateY(10px);background:var(--ink);color:#fff;padding:9px 15px;border-radius:999px;font-size:13px;opacity:0;pointer-events:none;transition:.3s;white-space:nowrap;z-index:40;max-width:92%;overflow:hidden;text-overflow:ellipsis}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.replay-btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:11px;font-size:13px;font-weight:700;color:var(--ink);min-height:44px}
+.replay-btn .ic{width:16px;height:16px;color:var(--accent)}
+/* ===== 4.2: night eye-care / minimal position line / node management ===== */
+.phone.night{--bg:#EADFC6;--surface:#F5EFE0;--surface2:#EFE5CC;--surface3:#E2D3AF;--ink:#3B332A;--ink2:#7C705C;--ink3:#A79A80;--line:#DECFAC;--accent-soft:#FBEEDC;--shadow:0 20px 60px rgba(90,70,25,.20),0 2px 10px rgba(90,70,25,.08)}
+.phone.night .tabbar,.phone.night .reader-top,.phone.night .dock,.phone.night .chapter,.phone.night .mini-menu,.phone.night .node-dot{background:#FBF6E9}
+.phone.night .chart-block td{background:#FBF6E9}
+.phone.night .chart-block th{background:#EFE5CC}
+.phone.night .hero{background:#4A3F30}
+.mm-pos{font-size:11px;color:var(--ink2);padding:0 12px 4px;font-weight:600}
+.node-row{display:flex;align-items:center;gap:6px;padding:5px 0}
+.node-row .node-inp{flex:1;min-width:0;font:inherit;font-size:13px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);color:var(--ink)}
+.node-row.del{opacity:.55}
+.node-row .node-nm{flex:1;font-size:13px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node-actions{display:flex;gap:8px;margin-top:10px}
+/* ===== 4.3: permanent toolbar / next-chapter card / bookmarks & history / English spacing ===== */
+.util-row{display:flex;gap:6px;margin-top:8px}
+.util-btn{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:5px;background:var(--surface2);border:1px solid var(--line);border-radius:999px;padding:6px 4px;font-size:12px;font-weight:700;min-height:32px;color:var(--ink);white-space:nowrap}
+.util-btn .ic{width:15px;height:15px}
+.util-btn.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.util-btn.hot{border-color:var(--accent);color:var(--accent-ink);background:var(--accent-soft)}
+.ch-content[hidden]{display:none}
+.line-unit.en-sp{margin-right:.32em}
+.end-card{background:var(--surface2);border:1px solid var(--line);border-radius:20px;padding:18px;text-align:center;margin:8px 0 12px}
+.end-card h3{margin:0 0 6px;font-size:17px}
+.end-card p{margin:0 0 12px;color:var(--ink2);font-size:13px;line-height:1.6}
+.ec-next{width:100%;background:var(--accent);color:#fff;border-radius:14px;padding:12px;font-size:15px;font-weight:900;min-height:46px}
+.ec-next.ghost{background:var(--surface);color:var(--ink);border:1px solid var(--line)}
+.ec-row{display:flex;align-items:center;justify-content:space-between;margin-top:12px;font-size:13px;font-weight:600;gap:8px}
+.ec-toggle{background:#fff;border:1px solid var(--line);border-radius:999px;padding:6px 14px;font-weight:700;font-size:12px;min-height:32px;flex-shrink:0}
+.ec-toggle.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.ec-count{margin-top:10px;font-size:13px;color:var(--accent-ink);font-weight:700}
+.ec-count button{color:var(--ink2);text-decoration:underline;font-size:13px;font-weight:600}
+.row-main{flex:1;min-width:0}
+.row-main b{font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-main span{font-size:11px;color:var(--ink2);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.phone.night .ec-toggle{background:#FBF6E9}
+@media(prefers-reduced-motion:reduce){.para,.r-progress i,.toast,.panel,.u,.line-unit{transition:none}}
+
+/* ===== Splash (~1.5s, PIXEL-BLOCK wooden lattice window — big chunky pixels; casements creak open first, then the kitten meows) ===== */
+.splash{position:absolute;inset:0;z-index:200;background:#FBF2DC;display:flex;align-items:center;justify-content:center;overflow:hidden;animation:splash-out .25s ease 1.32s both;cursor:pointer}
+.splash-inner{display:flex;flex-direction:column;align-items:center;gap:26px;padding:0 24px}
+.splash-window{position:relative;width:252px;height:280px;perspective:950px;animation:win-in .45s cubic-bezier(.22,.8,.3,1) both;box-shadow:10px 12px 0 rgba(120,80,30,.16)}
+.px-scene{position:absolute;inset:0;z-index:1}
+.px-scene svg,.win-panel svg{width:100%;height:100%;display:block}
+.splash-hint{font-size:12px;color:#8A7A5C;animation:splash-word-in .3s ease .85s both}
+.splash-cat{position:absolute;left:50%;bottom:10px;width:118px;z-index:6;transform:translateX(-50%);animation:cat-life 1.55s ease-in-out both}
+.splash-cat img{width:100%;height:auto;image-rendering:pixelated;filter:drop-shadow(0 4px 0 rgba(90,60,20,.18))}
+.win-panel{position:absolute;top:21px;width:126px;height:238px;z-index:4}
+.win-panel.l{left:0;transform-origin:left center;animation:win-open-l .62s cubic-bezier(.65,0,.3,1) .16s both}
+.win-panel.r{right:0;transform-origin:right center;animation:win-open-r .62s cubic-bezier(.65,0,.3,1) .16s both}
+.win-sill{position:absolute;left:-14px;right:-14px;bottom:-13px;height:17px;background:linear-gradient(180deg,#C08A48 0 6px,#9C6B34 6px);border:3px solid #6B4423;z-index:7;box-shadow:5px 5px 0 rgba(120,80,30,.16)}
+.splash-word{font-size:21px;font-weight:900;letter-spacing:.14em;color:var(--ink);animation:splash-word-in .3s ease .6s both}
+.splash-word em{font-style:normal;color:var(--accent)}
+.splash.skip{animation:none;opacity:0;transition:opacity .16s ease}
+@keyframes win-in{from{opacity:0;transform:scale(.94) translateY(8px)}to{opacity:1;transform:scale(1) translateY(0)}}
+@keyframes win-open-l{from{transform:rotateY(0deg)}to{transform:rotateY(-103deg)}}
+@keyframes win-open-r{from{transform:rotateY(0deg)}to{transform:rotateY(103deg)}}
+@keyframes cat-life{
+  0%{opacity:0;transform:translateX(-50%) translateY(9px) scale(.95)}
+  16%{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}
+  42%{transform:translateX(-50%) translateY(-1.5px) scale(1.016) rotate(.55deg)}
+  57%{transform:translateX(-50%) translateY(0) scale(1.006,.962) rotate(0deg)}
+  74%{transform:translateX(-50%) translateY(-1.5px) scale(1.019) rotate(-.55deg)}
+  100%{transform:translateX(-50%) translateY(0) scale(1.01) rotate(0deg)}
+}
+@keyframes splash-word-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes splash-out{to{opacity:0;visibility:hidden}}
+@media(prefers-reduced-motion:reduce){
+  .splash{animation:splash-out .2s ease .25s both}
+  .win-panel{display:none}
+  .splash-window,.splash-cat,.splash-word{animation:none}
+}
+</style>
+</head>
+<body>
+<div class="stage">
+  <aside class="side" aria-hidden="true">
+    <h2><span data-i18n="side.h2a">让文字自己流动——</span><br><span data-i18n="side.h2b">免手翻页。</span></h2>
+    <p data-i18n="side.p">FlowReader 4.3 预览：复习节点、书签与阅读历史都收进阅读器顶部的常驻工具栏，点一下就到。读完一章会出现下一章卡片——点按继续，或开启自动连播，3 秒后自动进入下一章。英文词距已修复，单词不再粘连；极简模式的悬浮球可以拖动，文字滑过时会自动变淡让路；睡眠定时与夜间模式也在顶部常驻，随时可见。</p>
+    <ul>
+      <li><span class="side-ic"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 15.5v-3M12 15.5v-6.5M15.5 15.5v-4.5"/></svg></span></span><b data-i18n="side.1b">节点 · 书签 · 历史</b><span data-i18n="side.1s">顶部常驻的节点 / 书签 / 定时 / 夜间一行。节点可改名、删除、导出与导入；书签可加备注、任意跳转；历史记住你停下的位置，点一下继续读。</span></li>
+      <li><span class="side-ic"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13.5 6 19.5 12l-6 6"/></svg></span></span><b data-i18n="side.2b">点按 / 自动下一章</b><span data-i18n="side.2s">章节末尾出现下一章卡片：点按立即跳转，或开启自动连播，下一章会在可取消的 3 秒倒计时后开始并继续朗读。</span></li>
+      <li><span class="side-ic"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5h16M4 12h10M4 16.5h16"/></svg></span></span><b data-i18n="side.3b">英文词距已修复</b><span data-i18n="side.3s">正文与极简模式的单行滚动都给英文单词留足间距；滚动按词推进，不会把单词切一半，也不会粘连。</span></li>
+      <li><span class="side-ic"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg></span></span><b data-i18n="side.4b">可拖动的悬浮球</b><span data-i18n="side.4s">按住拖到任意位置，松手自动贴边。平时半透明，聚焦词滑近时进一步变淡；可从菜单隐藏，用边缘小条唤回。</span></li>
+      <li><span class="side-ic"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19.8 14.6A8.2 8.2 0 1 1 9.4 4.2a6.6 6.6 0 0 0 10.4 10.4z"/></svg></span></span><b data-i18n="side.5b">定时与夜间，常驻可见</b><span data-i18n="side.5s">睡眠定时（15/30/45/60 分钟，或本章结束停）与夜间护眼（暖纸色）都在顶部工具栏；定时进行中会直接显示剩余分钟。</span></li>
+    </ul>
+    <p class="kbd"><span data-i18n="side.kbd1">示例书：</span><i>《2027 考研政治核心背诵笔记》</i><span data-i18n="side.kbd2">，2,015 段 · 约 6.7 万字，导入时自动切分为 5 部分 · 47 章。本预览含第二、三章节选，两章无缝衔接。</span></p>
+  </aside>
+
+  <div class="phone" id="phone">
+
+    <!-- ============ Splash (pixel-block wooden window) ============ -->
+    <div class="splash" id="splash" aria-hidden="true">
+      <div class="splash-inner">
+        <div class="splash-window">
+          <div class="px-scene" id="px-scene"></div>
+          <div class="win-panel l" id="px-panel-l"></div>
+          <div class="win-panel r" id="px-panel-r"></div>
+          <div class="splash-cat"><img src="assets/splash-cat.png" alt=""></div>
+          <div class="win-sill"></div>
+        </div>
+        <div class="splash-word">Flow<em>Reader</em></div>
+        <div class="splash-hint" data-i18n="splash.hint">轻点任意处跳过</div>
+      </div>
+    </div>
+
+    <!-- ============ HOME ============ -->
+    <section class="view active" id="view-home">
+      <div class="scroll">
+        <div class="home-head">
+          <div>
+            <div class="date" data-i18n="home.date">12月5日 · 星期六</div>
+            <h1><span data-i18n="home.hi1">晚上好，</span><br><span data-i18n="home.hi2">继续背诵吧</span></h1>
+          </div>
+          <div class="avatar">F</div>
+        </div>
+        <div class="pad">
+          <div class="hero">
+            <span class="tag" data-i18n="hero.tag">正在读 · 背诵部分</span>
+            <h3><span data-i18n="hero.h3a">2027 考研政治</span><br><span data-i18n="hero.h3b">核心背诵笔记</span></h3>
+            <p data-i18n="hero.p">徐涛 主编 · 第一部分：马克思主义基本原理</p>
+            <div class="progress"><i id="hero-bar"></i></div>
+            <div class="meta"><span id="hero-meta">尚未开始 · 0 / 2,015 段</span><span data-i18n="hero.chars">约 6.7 万字</span></div>
+            <button class="cta" id="btn-start"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.3v13.4L18.5 12z"/></svg></span><span id="btn-start-label" data-i18n="hero.cta">开始流动阅读</span></button>
+          </div>
+
+          <button class="replay-btn" id="btn-replay" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3.2L12 18.2v-12.4L7.2 10H4z"/><path d="M15.5 9.5a4 4 0 0 1 0 5"/><path d="M18 7a7.4 7.4 0 0 1 0 10"/></svg></span><span data-i18n="home.replay">重播开屏动画 · 带声音</span></button>
+
+          <div class="grid2">
+            <button class="card mini" id="btn-import">
+              <span class="icon" style="background:var(--accent-soft);color:var(--accent-ink)"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10.5M7.6 10.8 12 15.2l4.4-4.4"/><path d="M4 19.5h16"/></svg></span></span>
+              <span><b data-i18n="card.import.b">导入文档</b><span data-i18n="card.import.s">TXT / MD / DOCX —— 自动切分章节，图表标为复习节点</span></span>
+            </button>
+            <button class="card mini" id="btn-goto-sound">
+              <span class="icon" style="background:#E8F7F0;color:#0B7A55"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15.5v-2.7a8 8 0 0 1 16 0v2.7"/><rect x="3" y="14.5" width="4.2" height="6" rx="2"/><rect x="16.8" y="14.5" width="4.2" height="6" rx="2"/></svg></span></span>
+              <span><b data-i18n="card.sound.b">环境音库</b><span data-i18n="card.sound.s">12 段 CC0 真实录音 —— 可多轨混播</span></span>
+            </button>
+            <button class="card mini" id="btn-goto-tts">
+              <span class="icon" style="background:#FFF4E0;color:#9A6206"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3.2L12 18.2v-12.4L7.2 10H4z"/><path d="M15.5 9.5a4 4 0 0 1 0 5"/><path d="M18 7a7.4 7.4 0 0 1 0 10"/></svg></span></span>
+              <span><b data-i18n="card.tts.b">内置语音</b><span data-i18n="card.tts.s">Kokoro（英文）+ Piper（中文），开源免费，自动切换</span></span>
+            </button>
+            <button class="card mini" id="btn-goto-minimal">
+              <span class="icon" style="background:#EEF0FF;color:#3D4A9E"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h12.5"/><circle cx="19" cy="12" r="1.8"/></svg></span></span>
+              <span><b data-i18n="card.min.b">极简模式</b><span data-i18n="card.min.s">一行流动文字，朗读同步，控制收在边缘小球里</span></span>
+            </button>
+          </div>
+
+          <div class="section-title"><h4 data-i18n="home.chapters">章节</h4><span data-i18n="home.chapters.s">导入时自动切分 · 共 47 章</span></div>
+          <div id="chapter-list">
+            <button class="chapter" data-chapter="0" data-note="第一章不在预览中——为你打开第二章" data-note-en="Chapter 1 isn't in this preview — opening Chapter 2">
+              <span class="ch-num">01</span>
+              <span class="ct"><b data-i18n="ch1.t">马克思主义是关于无产阶级和人类解放的科学</b><span data-i18n="ch1.s">第一章 · 36 段</span></span>
+            </button>
+            <button class="chapter" data-chapter="0">
+              <span class="ch-num">02</span>
+              <span class="ct"><b data-i18n="ch2.t">世界的物质性及其发展规律</b><span data-i18n="ch2.s">第二章 · 58 段 · 预览含本章</span></span>
+              <span class="nodes"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 15.5v-3M12 15.5v-6.5M15.5 15.5v-4.5"/></svg></span><span data-i18n="nodes3">3 个节点</span></span>
+            </button>
+            <button class="chapter" data-chapter="1">
+              <span class="ch-num">03</span>
+              <span class="ct"><b data-i18n="ch3.t">认识世界和改造世界</b><span data-i18n="ch3.s">第三章 · 51 段 · 预览含本章</span></span>
+              <span class="nodes"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 15.5v-3M12 15.5v-6.5M15.5 15.5v-4.5"/></svg></span><span data-i18n="nodes3">3 个节点</span></span>
+            </button>
+            <button class="chapter" data-chapter="1" data-note="第四章不在预览中——为你打开第三章" data-note-en="Chapter 4 isn't in this preview — opening Chapter 3">
+              <span class="ch-num">04</span>
+              <span class="ct"><b data-i18n="ch4.t">人类社会及其发展规律</b><span data-i18n="ch4.s">第四章 · 49 段</span></span>
+            </button>
+          </div>
+          <p style="text-align:center;color:var(--ink3);font-size:12px;margin:6px 0 0" data-i18n="home.foot">FlowReader 4.3 预览 · 示例内容为节选</p>
+        </div>
+      </div>
+      <nav class="tabbar">
+        <button class="tab on"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11 12 4l8 7"/><path d="M6.2 9.4V20h11.6V9.4"/></svg></span><span data-i18n="tab.home">首页</span></button>
+        <button class="tab" data-goto-reader><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.5h12.8V20.5H6.7a2.7 2.7 0 0 1-2.7-2.7V6.2a2.7 2.7 0 0 1 2.2-2.7z"/><path d="M4 17.8A2.7 2.7 0 0 1 6.7 15.2h12.3"/></svg></span><span data-i18n="tab.read">阅读</span></button>
+        <button class="tab" id="tab-import"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 8.5v7M8.5 12h7"/></svg></span><span data-i18n="tab.import">导入</span></button>
+        <button class="tab"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M5 20.2a7.6 7.6 0 0 1 14 0"/></svg></span><span data-i18n="tab.me">我的</span></button>
+      </nav>
+    </section>
+
+    <!-- ============ READER ============ -->
+    <section class="view font-serif" id="view-reader">
+      <div class="reader-top">
+        <div class="row">
+          <button class="icon-btn" id="btn-back" aria-label="Back to home"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg></span></button>
+          <div class="rt"><b id="reader-title">第二章 世界的物质性及其发展规律</b><span id="para-count">第 1 / 15 段</span></div>
+          <button class="icon-btn" id="btn-land" aria-label="Toggle landscape" title="Landscape"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4.5A.5.5 0 0 1 4.5 4H9M15 4h4.5a.5.5 0 0 1 .5.5V9M20 15v4.5a.5.5 0 0 1-.5.5H15M9 20H4.5a.5.5 0 0 1-.5-.5V15"/></svg></span></button>
+          <button class="icon-btn" id="btn-minimal-top" aria-label="Minimal mode" title="Minimal mode"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h12.5"/><circle cx="19" cy="12" r="1.8"/></svg></span></button>
+        </div>
+        <div class="r-progress"><i id="rbar"></i></div>
+        <div class="util-row">
+          <button class="util-btn" id="util-nodes" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 15.5v-3M12 15.5v-6.5M15.5 15.5v-4.5"/></svg></span><span data-i18n="util.nodes">节点</span></button>
+          <button class="util-btn" id="util-bookmark" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4h10v16l-5-3.6L7 20z"/></svg></span><span id="util-bm-label">书签</span></button>
+          <button class="util-btn" id="util-sleep" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></span><span id="util-sleep-label">定时</span></button>
+          <button class="util-btn" id="util-night" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19.8 14.6A8.2 8.2 0 1 1 9.4 4.2a6.6 6.6 0 0 0 10.4 10.4z"/></svg></span><span data-i18n="util.night">夜间</span></button>
+        </div>
+      </div>
+
+      <div class="scroll" id="reader-scroll">
+        <div class="reader-scroll" id="reader-body">
+         <div class="ch-content" id="ch-0">
+          <div class="chapter-label" data-i18n="rd.label">背诵部分 · 马克思主义基本原理</div>
+          <h2>The Materiality of the World and the Laws of Development</h2>
+          <div class="sub" data-i18n="rd.sub">点任意段落——或任意一个词——从那里开始 · 聚焦块会随朗读在词间滑动</div>
+
+          <p class="para" data-node="Opening · The fundamental question">The fundamental question of philosophy is <span class="key">the relation between thinking and being</span>. It has two aspects: first, which comes first, thinking or being — different answers to this divide materialism from idealism; second, whether thinking can correctly know being — different answers divide the theory of knowability from agnosticism.</p>
+          <p class="para">Matter is <span class="key">objective reality</span> that exists independently of human consciousness and can be reflected by it. The sole property of matter is objective reality; motion is the mode of existence of matter, and time and space are the basic forms in which moving matter exists.</p>
+
+          <div class="chart-block" data-node="Chart · Materialism vs. idealism">
+            <span class="cb-tag"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 15.5v-3M12 15.5v-6.5M15.5 15.5v-4.5"/></svg></span>Chart node</span>
+            <table>
+              <tr><th>Criterion</th><th>Materialism</th><th>Idealism</th></tr>
+              <tr><td>What comes first</td><td>Matter</td><td>Consciousness</td></tr>
+              <tr><td>Origin of the world</td><td>Matter</td><td>Spirit / consciousness</td></tr>
+            </table>
+            <div class="cb-cap">Table 2-1 · Division by whether thinking or being comes first — tap a node dot on the right to jump back here anytime.</div>
+          </div>
+
+          <p class="para">Consciousness is a function and property of the human brain — the subjective image of the objective world. <span class="key">Consciousness reacts upon matter</span>: we can actively know the world, and, while respecting objective laws, actively transform it.</p>
+          <p class="para"><span class="en-note">EN · English passage — the English voice takes over automatically</span>Matter is the objective reality which is given to man by his sensations, and which is copied, photographed and reflected by our sensations, while existing independently of them. This is Lenin's classic definition of matter in Materialism and Empirio-criticism.</p>
+          <p class="para">The world develops eternally. The essence of development is <span class="key">the forward, upward movement of things</span> — the emergence of the new and the demise of the old. The new inevitably triumphs over the old, because it follows the necessary trend of development and is full of vitality.</p>
+          <p class="para"><span class="key">The law of the unity of opposites</span> is the essence and core of materialist dialectics. It reveals that the source and motive force of development lie in a thing's internal contradictions; the identity and the struggle of opposites together drive the motion, change and development of things.</p>
+          <p class="para">The universality of contradiction means contradiction exists in everything and runs through every process of development from beginning to end; its particularity means the contradictions of different things each have their own character. <span class="key">Universality and particularity</span> are dialectically united — always analyse a specific problem specifically.</p>
+          <p class="para"><span class="key">Quantitative and qualitative change</span> are the two basic states in which things change. Quantitative change is the necessary preparation for qualitative change; qualitative change is its inevitable result and opens the road to new quantitative change. Value accumulation — and seize the moment to bring about the leap.</p>
+          <p class="para">The law of the negation of the negation reveals the direction and the path of development: development is <span class="key">the unity of forward progress and tortuosity</span> — the general trend rises while the road winds. Be confident about the future, and be ready to overcome difficulties.</p>
+          <p class="para">Connection is objective, universal, diverse and conditional. View problems in their connections; never view them in isolation or at a standstill. The world is a single interconnected whole, and nothing in it exists in isolation.</p>
+          <p class="para">Cause and effect are a pair of categories revealing how things succeed and constrain one another. They depend on each other and transform into each other: under given conditions, a cause can become an effect, and an effect can become a cause.</p>
+          <p class="para">Possibility and reality depend on and transform into each other. Possibility is what is latent and not yet realised; reality is possibility already realised. Stand firmly on reality, create the conditions, and turn good possibilities into reality.</p>
+          <p class="para">Content determines form, and form reacts upon content. When form fits content, it promotes development; when it does not fit, it hinders development. Adjust forms in good time as content changes.</p>
+          <p class="para">Essence and phenomenon are a pair of categories revealing a thing's inner connections and its outer manifestations. Essence is a thing's fundamental nature; phenomenon is its external connections and surface features. See through phenomena to the essence, and do not be fooled by appearances.</p>
+          <p class="para" data-node="Chapter summary">To study this chapter, unite <span class="key">worldview with methodology</span>: hold firmly that matter comes first and consciousness second, and view every problem in its connections, its development and as a whole. This is both a favourite exam topic and the fundamental method for analysing and solving real-world problems.</p>
+
+          <div class="end-card">
+            <h3 data-i18n="ec.done">本章读完啦</h3>
+            <p data-i18n="ec.next">下一章：第三章 认识世界和改造世界 · 7 段预览节选</p>
+            <button class="ec-next" type="button" data-action="next" data-i18n="ec.nextbtn">下一章</button>
+            <div class="ec-row"><span data-i18n="ec.auto">章末自动连播</span><button class="ec-toggle" type="button" data-auto-toggle>关</button></div>
+            <div class="ec-count" hidden><span data-count-text>3 秒后进入下一章</span> · <button type="button" data-cancel-auto data-i18n="ec.cancel">取消</button></div>
+          </div>
+          <div class="end-note" data-i18n="ec.note">—— 全书 2,015 段 · 47 章 ——</div>
+         </div>
+         <div class="ch-content" id="ch-1" hidden>
+          <div class="chapter-label" data-i18n="rd.label">背诵部分 · 马克思主义基本原理</div>
+          <h2>Knowing and Transforming the World</h2>
+          <div class="sub" data-i18n="rd.sub">点任意段落——或任意一个词——从那里开始 · 聚焦块会随朗读在词间滑动</div>
+
+          <p class="para" data-node="Opening · The viewpoint of practice"><span class="key">The viewpoint of practice</span> is the primary and basic viewpoint of Marxist epistemology. Practice is the social material activity by which human beings actively transform the world; its three basic features are direct reality, conscious initiative, and social-historical character.</p>
+          <p class="para">Practice is the source of knowledge, the motive force behind its development, its purpose — and <span class="key">the sole criterion for testing truth</span>. The essence of knowledge is the subject's active reflection of the object on the basis of practice: it is both a mirroring and a creation.</p>
+
+          <div class="chart-block" data-node="Chart · The two leaps of knowledge">
+            <span class="cb-tag"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 15.5v-3M12 15.5v-6.5M15.5 15.5v-4.5"/></svg></span>Chart node</span>
+            <table>
+              <tr><th>Leap</th><th>Direction</th><th>Content</th></tr>
+              <tr><td>First leap</td><td>Practice → Knowledge</td><td>Sensory knowledge rises to rational knowledge</td></tr>
+              <tr><td>Second leap</td><td>Knowledge → Practice</td><td>Rational knowledge returns to practice, to be tested and developed</td></tr>
+            </table>
+            <div class="cb-cap">Table 3-1 · The two leaps in the movement of knowledge — tap a node dot on the right to jump back here anytime.</div>
+          </div>
+
+          <p class="para">The movement of knowledge is a dialectical process: first, on the basis of practice, sensory knowledge leaps actively to rational knowledge; then rational knowledge leaps actively back to practice, where the truth of knowledge is tested in practice — <span class="key">the second leap of knowledge</span>.</p>
+          <p class="para"><span class="en-note">EN · English passage — the English voice takes over automatically</span>Practice is not only the source of knowledge, but also the sole criterion for testing truth. Through practice, people transform the world, and at the same time deepen their understanding of it.</p>
+          <p class="para">Truth is people's correct reflection of objective things and their laws; it is objective, concrete and conditional. <span class="key">The absoluteness and relativity of truth</span> are dialectically united: every truth unites the absolute with the relative, and beyond its conditions and scope, truth turns into error.</p>
+          <p class="para">Value and truth constrain and guide each other. Judgements of value presuppose truth, and truth realises its social function through value. Knowing the world and transforming the world are one — hold to <span class="key">the unity of the measure of truth and the measure of value</span>.</p>
+          <p class="para" data-node="Chapter summary">To study this chapter, grasp the unity of knowing and transforming the world: test and develop truth in practice, turn theory into method, and put what you have learned into action — the unity of knowledge and action.</p>
+
+          <div class="end-card">
+            <h3 data-i18n="ec2.done">预览节选读完啦</h3>
+            <p data-i18n="ec2.p">第二、三章节选已读完 · 全书共 47 章，从这里继续</p>
+            <button class="ec-next" type="button" data-action="reread" data-i18n="ec2.reread">重读本章</button>
+            <button class="ec-next ghost" type="button" data-action="home" style="margin-top:8px" data-i18n="ec2.home">回到目录</button>
+            <div class="ec-row"><span data-i18n="ec.auto">章末自动连播</span><button class="ec-toggle" type="button" data-auto-toggle>关</button></div>
+            <div class="ec-count" hidden><span data-count-text>3 秒后进入下一章</span> · <button type="button" data-cancel-auto data-i18n="ec.cancel">取消</button></div>
+          </div>
+          <div class="end-note" data-i18n="ec.note">—— 全书 2,015 段 · 47 章 ——</div>
+         </div>
+        </div>
+      </div>
+
+      <!-- Review-node rail -->
+      <div class="node-rail" id="node-rail" aria-label="Review nodes"></div>
+
+      <!-- Minimal mode: one flowing line of text -->
+      <div class="minimal-stage" id="minimal-stage">
+        <div class="line-viewport"><div class="line-track" id="line-track"></div></div>
+        <div class="line-progress"><i id="line-bar"></i></div>
+      </div>
+
+      <!-- Minimal-mode floating ball -->
+      <button class="mini-ball" id="mini-ball" aria-label="Open controls"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5h7M17 7.5h3M4 12h3M13 12h7M4 16.5h11M19 16.5h1"/><circle cx="14" cy="7.5" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16.5" cy="16.5" r="2"/></svg></span></button>
+      <div class="mini-menu" id="mini-menu">
+        <button id="mm-play" type="button"><span class="ic" id="mm-play-ic"></span><span id="mm-play-label" data-i18n="mm.play">播放 / 暂停</span></button>
+        <button id="mm-tts" type="button"><span class="ic" id="mm-tts-ic"></span><span data-i18n="mm.tts">朗读</span></button>
+        <div class="mm-pos" id="mm-pos">第 1 / 15 段</div>
+        <button id="mm-sound" type="button"><span class="ic" id="mm-sound-ic"></span><span data-i18n="mm.sound">环境音</span></button>
+        <button id="mm-hide" type="button"><span class="ic" id="mm-hide-ic"></span><span data-i18n="mm.hide">隐藏小球</span></button>
+        <button id="mm-exit" type="button"><span class="ic" id="mm-exit-ic"></span><span data-i18n="mm.exit">退出极简模式</span></button>
+      </div>
+      <button class="ball-tab" id="ball-tab" type="button" aria-label="Show ball"></button>
+
+      <div class="dock" id="dock">
+        <div class="dock-row">
+          <button class="play" id="btn-play" aria-label="Play or pause"><span class="ic" id="play-ic"></span></button>
+          <div class="grow">
+            <label><span data-i18n="dock.speed">流动速度</span> <output id="speed-out">1.0×</output></label>
+            <div class="slider" data-slider><span class="tick s"></span><span class="tick e"></span><span class="bubble"></span><input type="range" id="speed" min="0.5" max="3" step="0.5" value="1" aria-label="Flow speed"></div>
+          </div>
+        </div>
+        <div class="chips">
+          <button class="chip" id="chip-sound"><span class="ic" data-ic="headphones"></span><span id="chip-sound-label">环境音</span></button>
+          <button class="chip" id="chip-tts"><span class="ic" data-ic="speaker"></span><span data-i18n="chip.tts">朗读</span></button>
+          <button class="chip" id="chip-voice"><span class="ic" data-ic="mic"></span><span id="chip-voice-label">语音 · 内置</span></button>
+          <button class="chip" id="chip-font"><span id="chip-font-label">Aa · 衬线</span></button>
+          <button class="chip" id="chip-minimal"><span class="ic" data-ic="minimal"></span><span data-i18n="chip.min">极简</span></button>
+          <button class="chip" id="chip-sleep"><span class="ic" data-ic="moon"></span><span id="chip-sleep-label">定时</span></button>
+          <button class="chip" id="chip-nodes"><span class="ic" data-ic="chart"></span><span data-i18n="chip.nodes">节点</span></button>
+        </div>
+
+        <!-- Ambience library panel -->
+        <div class="panel" id="panel-sound">
+          <h5><span data-i18n="pn.sound.h">环境音库 · 自由混播</span> <span class="vol"><span data-i18n="pn.vol">音量</span> <span class="slider" data-slider><span class="bubble"></span><input type="range" id="vol" min="0" max="1" step="0.05" value="0.8" aria-label="Ambience volume"></span></span></h5>
+          <div class="sound-grid" id="sound-grid"></div>
+          <p class="hint" data-i18n="pn.sound.hint">12 段全部来自 SpritePilot 环境音集的真实录音（CC0 1.0 公共领域——可商用，无需署名）。点按播放，可多轨叠加；首次播放后浏览器会缓存录音。</p>
+        </div>
+
+        <!-- Voice panel: built-in engines + system-voice fallback -->
+        <div class="panel" id="panel-voice">
+          <h5 data-i18n="pn.voice.h">朗读语音</h5>
+          <div class="seg seg2" id="seg-engine">
+            <button data-engine="builtin" class="on" data-i18n="pn.eng.builtin">内置引擎</button>
+            <button data-engine="system" data-i18n="pn.eng.system">系统语音</button>
+          </div>
+          <div id="builtin-box">
+            <div class="src-row">
+              <div class="src-info"><b data-i18n="pn.zh.b">中文 · Piper</b><span data-i18n="pn.zh.s">zh_CN-huayan 女声 · MIT 许可 · 约 63 MB</span></div>
+              <button class="trial-btn" id="trial-zh" type="button" data-i18n="btn.try">试听</button><button class="dl-btn" id="dl-zh" type="button">下载</button>
+            </div>
+            <div class="dl-track" id="dl-zh-track"><i id="dl-zh-bar"></i></div>
+            <div class="src-row">
+              <div class="src-info"><b data-i18n="pn.en.b">英文 · Kokoro-82M</b><span data-i18n="pn.en.s">量化 ONNX · Apache 2.0 · 约 92 MB · 点下载会在本页加载引擎，加载后试听与英文朗读都在本页神经合成</span></div>
+              <button class="trial-btn" id="trial-en" type="button" data-i18n="btn.try">试听</button><button class="dl-btn" id="dl-en" type="button">下载</button>
+            </div>
+            <div class="dl-track" id="dl-en-track"><i id="dl-en-bar"></i></div>
+            <label class="fld"><span data-i18n="pn.kokoro.sel">英文语音（Kokoro）</span>
+              <select id="kokoro-voice">
+                <option value="af_heart" data-i18n="opt.heart">Heart · 女声（美音）</option>
+                <option value="af_bella" data-i18n="opt.bella">Bella · 女声（美音）</option>
+                <option value="am_michael" data-i18n="opt.michael">Michael · 男声（美音）</option>
+                <option value="bf_emma" data-i18n="opt.emma">Emma · 女声（英音）</option>
+              </select>
+            </label>
+            <div class="engine-status" id="engine-status">当前引擎：内置 · 点英文行的「下载」可加载 Kokoro，在本页神经合成试听与英文朗读；中文试听点按即发声。</div>
+            <div class="diag" id="diag-line">音频诊断：待机 · 先点下方铃声自检，再点试听确认朗读</div>
+            <div class="src-row">
+              <div class="src-info"><b data-i18n="pn.check.b">声音自检</b><span data-i18n="pn.check.s">播放一小段铃声——先确认扬声器和媒体音量没问题</span></div>
+              <button class="trial-btn" id="btn-selfcheck" type="button" data-i18n="pn.check.btn">播放铃声</button>
+            </div>
+          </div>
+          <div id="system-box" hidden>
+            <div class="seg seg3" id="seg-lang" style="margin-top:9px">
+              <button data-lang="auto" class="on" data-i18n="pn.lang.auto">自动识别</button>
+              <button data-lang="zh" data-i18n="pn.lang.zh">中文</button>
+              <button data-lang="en" data-i18n="pn.lang.en">英文</button>
+            </div>
+            <select class="voice-select" id="voice-select" aria-label="Choose a voice"></select>
+            <button class="trial-btn" id="trial-sys" type="button" style="margin-top:8px" data-i18n="pn.try.sys">试听当前系统语音</button>
+          </div>
+          <p class="hint" data-i18n="pn.voice.hint">语音来自官方开源仓库：Kokoro-82M（hexgrad，Apache 2.0）· Piper zh_CN-huayan（MIT）。点英文「下载」会在本页加载 Kokoro 引擎（kokoro-js + ONNX WASM），之后试听与英文段落都在本页合成播放，加载完成会自动播放一段示例。中文 Piper 模型会缓存给 App 使用；本预览里中文朗读用系统语音，点按即同步发声。引擎失败时诊断行会写明原因并回退系统语音，绝不无声。语速跟随上方流动速度。</p>
+        </div>
+
+        <!-- Font panel: tucked into a single chip -->
+        <div class="panel" id="panel-font">
+          <h5 data-i18n="pn.lang.h">界面语言 · Language</h5>
+          <div class="seg seg2" id="seg-ui-lang">
+            <button data-ui-lang="zh" class="on">中文</button>
+            <button data-ui-lang="en">English</button>
+          </div>
+          <h5 style="margin-top:12px" data-i18n="pn.font.h">字体与字号</h5>
+          <div class="seg" id="seg-font">
+            <button data-font="font-serif" class="on" data-i18n="font.serif">衬线</button>
+            <button data-font="" data-i18n="font.sans">无衬线</button>
+            <button data-font="font-kai" data-i18n="font.hand">手写</button>
+            <button data-font="font-round" data-i18n="font.round">圆体</button>
+          </div>
+          <div class="slider" data-slider style="margin-top:8px"><span class="tick s"></span><span class="tick e"></span><span class="bubble"></span><input type="range" id="size" min="16" max="24" step="1" value="18" aria-label="Font size"></div>
+          <h5 style="margin-top:12px" data-i18n="pn.night.h">夜间护眼模式</h5>
+          <div class="seg seg2" id="seg-night">
+            <button data-night="off" class="on" data-i18n="night.day">白天</button>
+            <button data-night="on" data-i18n="night.on">夜间 · 暖纸</button>
+          </div>
+          <button class="trial-btn" id="btn-night-auto" type="button" style="margin-top:8px">22:00–07:00 自动切换：关</button>
+          <p class="hint" data-i18n="pn.night.hint">夜间模式使用暖纸色背景、暖灰文字，亮度更柔和。开启自动切换后，22:00–07:00 自动进入夜间模式；手动切换优先。</p>
+        </div>
+
+        <!-- Sleep timer panel -->
+        <div class="panel" id="panel-sleep">
+          <h5 data-i18n="pn.sleep.h">睡眠定时 · 到时自动停</h5>
+          <div class="seg seg3" id="seg-sleep">
+            <button data-sleep="15" data-i18n="sl.15">15 分钟</button>
+            <button data-sleep="30" data-i18n="sl.30">30 分钟</button>
+            <button data-sleep="45" data-i18n="sl.45">45 分钟</button>
+            <button data-sleep="60" data-i18n="sl.60">60 分钟</button>
+            <button data-sleep="chapter" data-i18n="sl.ch">本章结束</button>
+            <button data-sleep="off" class="on" data-i18n="sl.off">关</button>
+          </div>
+          <div class="engine-status" id="sleep-status">定时未开 · 到时朗读、流动与环境音都会停</div>
+          <p class="hint" data-i18n="pn.sleep.hint">锁屏控制走系统媒体会话：锁屏界面和耳机线控的播放 / 暂停、上一段 / 下一段都与 App 同步。</p>
+        </div>
+
+        <!-- Review nodes / bookmarks / reading history panel -->
+        <div class="panel" id="panel-nodes">
+          <h5 data-i18n="pn.nodes.h">复习节点 · 修改即时保存</h5>
+          <div id="node-list"></div>
+          <div class="node-actions">
+            <button class="trial-btn" id="btn-node-export" type="button" data-i18n="pn.exp">导出 JSON</button>
+            <button class="trial-btn" id="btn-node-import" type="button" data-i18n="pn.imp">导入 JSON</button>
+          </div>
+          <p class="hint" data-i18n="pn.nodes.hint">改名与删除（软删除，可恢复）都会保存。把导出的 JSON 在另一台设备导入即可恢复节点——换设备不丢失。真正的云同步将在后续版本推出。</p>
+          <h5 style="margin-top:14px" data-i18n="pn.bm.h">书签 · 标下来，随时跳回</h5>
+          <div class="node-row">
+            <input type="text" id="bm-note" class="node-inp" placeholder="给这段加个备注（可选）" data-i18n-ph="pn.bm.ph" aria-label="Bookmark note">
+            <button class="trial-btn" id="btn-bm-add" type="button" data-i18n="pn.bm.add">添加书签</button>
+          </div>
+          <div id="bm-list"></div>
+          <h5 style="margin-top:14px" data-i18n="pn.hist.h">阅读历史 · 点一下回到上次位置</h5>
+          <div id="hist-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="toast" id="toast"></div>
+    <input type="file" id="file-input" accept=".txt,.md,.docx" hidden>
+    <input type="file" id="node-file" accept=".json,application/json" hidden>
+  </div>
+</div>
+
+<script src="assets/mammoth.browser.min.js"></script>
+<script>
+(function(){
+  /* ---------- Minimal line-icon set (1.5px stroke SVG) ---------- */
+  function ic(p){ return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+p+'</svg>'; }
+  var ICONS={
+    play: ic('<path d="M8 5.3v13.4L18.5 12z"/>'),
+    pause: ic('<path d="M9 5v14M15 5v14"/>'),
+    headphones: ic('<path d="M4 15.5v-2.7a8 8 0 0 1 16 0v2.7"/><rect x="3" y="14.5" width="4.2" height="6" rx="2"/><rect x="16.8" y="14.5" width="4.2" height="6" rx="2"/>'),
+    speaker: ic('<path d="M4 10v4h3.2L12 18.2v-12.4L7.2 10H4z"/><path d="M15.5 9.5a4 4 0 0 1 0 5"/><path d="M18 7a7.4 7.4 0 0 1 0 10"/>'),
+    mic: ic('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>'),
+    sliders: ic('<path d="M4 7.5h7M17 7.5h3M4 12h3M13 12h7M4 16.5h11M19 16.5h1"/><circle cx="14" cy="7.5" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16.5" cy="16.5" r="2"/>'),
+    minimal: ic('<path d="M3 12h12.5"/><circle cx="19" cy="12" r="1.8"/>'),
+    chart: ic('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 15.5v-3M12 15.5v-6.5M15.5 15.5v-4.5"/>'),
+    dot: ic('<circle cx="12" cy="12" r="3.2"/>'),
+    rain: ic('<path d="M6.8 14.8a4.2 4.2 0 1 1 .7-8.3 5.2 5.2 0 0 1 9.9 1.3 3.5 3.5 0 0 1-1.1 7z"/><path d="M8.2 17.6 7.4 20M12.4 17.6 11.6 20M16.6 17.6 15.8 20"/>'),
+    waves: ic('<path d="M2.5 9.2c2.6-2.7 5.2-2.7 7.8 0s5.2 2.7 7.8 0c1-1 2-1.5 3.4-1.4"/><path d="M2.5 15.2c2.6-2.7 5.2-2.7 7.8 0s5.2 2.7 7.8 0c1-1 2-1.5 3.4-1.4"/>'),
+    fire: ic('<path d="M12 3.4c.9 3.3-1.2 4.8-2.5 6.3C8.1 11.3 7.4 12.8 7.4 14.6a4.6 4.6 0 0 0 9.2 0c0-1.6-.6-2.8-1.4-4-.5 1.1-1.2 1.9-2.2 2.3.7-2.8.2-6.3-1-9.5z"/>'),
+    wind: ic('<path d="M3 8.4h9.6a2.9 2.9 0 1 0-2.9-2.9M2.6 12.4h13.6a2.9 2.9 0 1 1-2.9 2.9M3 16.4h6.5"/>'),
+    storm: ic('<path d="M6.8 13.4a4.2 4.2 0 1 1 .7-8.3 5.2 5.2 0 0 1 9.9 1.3 3.5 3.5 0 0 1-1.1 7z"/><path d="M12.6 13.2 10.2 17h2.3l-1.6 3.8L15.2 16h-2.4l1.7-2.8z"/>'),
+    cafe: ic('<path d="M5 9.8h10.8v4.4a5 5 0 0 1-5 5h-.8a5 5 0 0 1-5-5z"/><path d="M15.8 10.8h1.1a2.9 2.9 0 0 1 0 5.8h-1.1M7.6 3.6c0 1 .8 1.2.8 2.2M11.4 3.6c0 1 .8 1.2.8 2.2"/>'),
+    bird: ic('<path d="M4.2 16.6c5 1 10-1.3 13-5.6l2.6-3.9-4.1.7a7 7 0 0 0-5.8-3.3c-2.9 2.6-4.9 7-5.7 12.1z"/><path d="M4.2 16.6c-.9 1.9-2 3-3.4 3.6 1.9.4 3.4.3 4.9-.3"/><circle cx="9.6" cy="9.2" r=".5" fill="currentColor"/>'),
+    moon: ic('<path d="M19.8 14.6A8.2 8.2 0 1 1 9.4 4.2a6.6 6.6 0 0 0 10.4 10.4z"/>'),
+    bookmark: ic('<path d="M7 4h10v16l-5-3.6L7 20z"/>'),
+    clock: ic('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
+    hide: ic('<circle cx="12" cy="12" r="3.2"/><path d="M4.5 4.5l15 15"/>'),
+    river: ic('<path d="M7 4c5 3.4 5 6.2 0 9.6M13 4c5 3.4 5 6.2 0 9.6M7 13.6c5 3.4 5 4 0 6.4M13 13.6c5 3.4 5 4 0 6.4"/>'),
+    droplet: ic('<path d="M12 3.8c2.8 3.4 4.6 5.9 4.6 8.4a4.6 4.6 0 0 1-9.2 0c0-2.5 1.8-5 4.6-8.4z"/>'),
+    sun: ic('<circle cx="12" cy="12" r="3.6"/><path d="M12 3.4v2M12 18.6v2M3.4 12h2M18.6 12h2M5.8 5.8l1.4 1.4M16.8 16.8l1.4 1.4M18.2 5.8l-1.4 1.4M7.2 16.8l-1.4 1.4"/>'),
+    city: ic('<path d="M5 20V8.5A1.5 1.5 0 0 1 6.5 7h5A1.5 1.5 0 0 1 13 8.5V20M13 11h4.5A1.5 1.5 0 0 1 19 12.5V20M3.4 20h17.2"/><path d="M8 10.5h1.6M8 14h1.6M15.8 14.5h1.2"/>'),
+    roof: ic('<path d="M4 11 12 4.5 20 11"/><path d="M6.5 9.8V19h11V9.8"/><path d="M9.5 15.4 8.9 17.8M13 15.4l-.6 2.4M16.5 15.4l-.6 2.4"/>')
+  };
+  document.querySelectorAll('[data-ic]').forEach(function(el){ el.innerHTML=ICONS[el.dataset.ic]||''; });
+  document.getElementById('mm-play-ic').innerHTML=ICONS.play;
+  document.getElementById('mm-tts-ic').innerHTML=ICONS.speaker;
+  document.getElementById('mm-sound-ic').innerHTML=ICONS.headphones;
+  document.getElementById('mm-hide-ic').innerHTML=ICONS.hide;
+  document.getElementById('mm-exit-ic').innerHTML=ICONS.minimal;
+  document.getElementById('play-ic').innerHTML=ICONS.play;
+
+  /* ---------- Interface language: Chinese (default) / English, switchable in Settings (Font panel) ---------- */
+  var LANG='zh';
+  var curFont='font-serif';
+  function fontName(k){
+    var m={'font-serif':['衬线','Serif'],'':['无衬线','Sans'],'font-kai':['手写','Hand'],'font-round':['圆体','Rounded']};
+    var v=m[k]||m['font-serif'];
+    return LANG==='en'?v[1]:v[0];
+  }
+  function T(zh,en){ return LANG==='en'?en:zh; }
+  function paraLabel(i,n){ return LANG==='en'?('Para '+i+' / '+n):('第 '+i+' / '+n+' 段'); }
+  var I18N={
+    'splash.hint':{zh:'轻点任意处跳过',en:'Tap anywhere to skip'},
+    'side.h2a':{zh:'让文字自己流动——',en:'Reading that flows —'},
+    'side.h2b':{zh:'免手翻页。',en:'no page-turning.'},
+    'side.p':{zh:'FlowReader 4.3 预览：复习节点、书签与阅读历史都收进阅读器顶部的常驻工具栏，点一下就到。读完一章会出现下一章卡片——点按继续，或开启自动连播，3 秒后自动进入下一章。英文词距已修复，单词不再粘连；极简模式的悬浮球可以拖动，文字滑过时会自动变淡让路；睡眠定时与夜间模式也在顶部常驻，随时可见。',en:'FlowReader 4.3 preview: review nodes, bookmarks and reading history now live in a permanent toolbar at the top of the reader, one tap away. Finish a chapter and a Next Chapter card appears — tap to continue, or let auto-play carry you into the next chapter in 3 seconds. English letter-spacing is fixed so words no longer stick together; the Minimal-mode floating ball can be dragged and fades politely when text passes under it; sleep timer and night mode sit at the top too, always visible.'},
+    'side.1b':{zh:'节点 · 书签 · 历史',en:'Nodes · Bookmarks · History'},
+    'side.1s':{zh:'顶部常驻的节点 / 书签 / 定时 / 夜间一行。节点可改名、删除、导出与导入；书签可加备注、任意跳转；历史记住你停下的位置，点一下继续读。',en:'A permanent Nodes / Bookmark / Timer / Night row at the top of the reader. Nodes can be renamed, deleted, exported and imported; bookmarks take a note and jump anywhere; history remembers where you stopped — tap to pick up again.'},
+    'side.2b':{zh:'点按 / 自动下一章',en:'Tap / Auto Next Chapter'},
+    'side.2s':{zh:'章节末尾出现下一章卡片：点按立即跳转，或开启自动连播，下一章会在可取消的 3 秒倒计时后开始并继续朗读。',en:'At the end of a chapter, a next-chapter card appears: tap to jump in at once, or turn on Auto-Play and the next chapter starts — and keeps reading aloud — after a 3-second countdown you can cancel anytime.'},
+    'side.3b':{zh:'英文词距已修复',en:'English spacing fixed'},
+    'side.3s':{zh:'正文与极简模式的单行滚动都给英文单词留足间距；滚动按词推进，不会把单词切一半，也不会粘连。',en:'Body text and the Minimal-mode ticker now give English words proper spacing; the ticker advances word by word, never slicing a word in half or gluing words together.'},
+    'side.4b':{zh:'可拖动的悬浮球',en:'Draggable floating ball'},
+    'side.4s':{zh:'按住拖到任意位置，松手自动贴边。平时半透明，聚焦词滑近时进一步变淡；可从菜单隐藏，用边缘小条唤回。',en:'Press and drag it anywhere; it snaps to the edge on release. Translucent normally, it fades further when the focus word slides near. Hide it from its menu and recall it from the edge tab.'},
+    'side.5b':{zh:'定时与夜间，常驻可见',en:'Timer & Night, always visible'},
+    'side.5s':{zh:'睡眠定时（15/30/45/60 分钟，或本章结束停）与夜间护眼（暖纸色）都在顶部工具栏；定时进行中会直接显示剩余分钟。',en:'Sleep timer (15/30/45/60 minutes, or stop at chapter end) and night eye-care mode (warm paper) live in the top toolbar; an active timer shows its remaining minutes right there.'},
+    'side.kbd1':{zh:'示例书：',en:'Sample book: '},
+    'side.kbd2':{zh:'，2,015 段 · 约 6.7 万字，导入时自动切分为 5 部分 · 47 章。本预览含第二、三章节选，两章无缝衔接。',en:', 2,015 paragraphs · ≈67,000 characters, auto-split on import into 5 parts · 47 chapters. This preview includes excerpts from Chapters 2 and 3, which flow straight into each other.'},
+    'home.date':{zh:'12月5日 · 星期六',en:'Saturday, Dec 5'},
+    'home.hi1':{zh:'晚上好，',en:'Good evening —'},
+    'home.hi2':{zh:'继续背诵吧',en:"let's keep memorizing"},
+    'hero.tag':{zh:'正在读 · 背诵部分',en:'Now reading · Memorization'},
+    'hero.h3a':{zh:'2027 考研政治',en:'2027 Postgraduate Politics'},
+    'hero.h3b':{zh:'核心背诵笔记',en:'Core Memorization Notes'},
+    'hero.p':{zh:'徐涛 主编 · 第一部分：马克思主义基本原理',en:'Edited by Xu Tao · Part 1: Fundamentals of Marxism'},
+    'hero.chars':{zh:'约 6.7 万字',en:'≈ 67,000 chars'},
+    'hero.cta':{zh:'开始流动阅读',en:'Start flowing reading'},
+    'home.replay':{zh:'重播开屏动画 · 带声音',en:'Replay opening · with sound'},
+    'card.import.b':{zh:'导入文档',en:'Import a document'},
+    'card.import.s':{zh:'TXT / MD / DOCX —— 自动切分章节，图表标为复习节点',en:'TXT / MD / DOCX — auto-split into chapters, charts flagged as nodes'},
+    'card.sound.b':{zh:'环境音库',en:'Ambience library'},
+    'card.sound.s':{zh:'12 段 CC0 真实录音 —— 可多轨混播',en:'12 CC0 real recordings — mix several at once'},
+    'card.tts.b':{zh:'内置语音',en:'Built-in voices'},
+    'card.tts.s':{zh:'Kokoro（英文）+ Piper（中文），开源免费，自动切换',en:'Kokoro (English) + Piper (Chinese), open-source & free, auto-switching'},
+    'card.min.b':{zh:'极简模式',en:'Minimal mode'},
+    'card.min.s':{zh:'一行流动文字，朗读同步，控制收在边缘小球里',en:'One flowing line of text, read-along sync, controls in the edge ball'},
+    'home.chapters':{zh:'章节',en:'Chapters'},
+    'home.chapters.s':{zh:'导入时自动切分 · 共 47 章',en:'Auto-split on import · 47 chapters'},
+    'ch1.t':{zh:'马克思主义是关于无产阶级和人类解放的科学',en:'Marxism: the science of proletarian and human liberation'},
+    'ch1.s':{zh:'第一章 · 36 段',en:'Chapter 1 · 36 paras'},
+    'ch2.t':{zh:'世界的物质性及其发展规律',en:'The materiality of the world and its laws of development'},
+    'ch2.s':{zh:'第二章 · 58 段 · 预览含本章',en:'Chapter 2 · 58 paras · In preview'},
+    'ch3.t':{zh:'认识世界和改造世界',en:'Knowing and transforming the world'},
+    'ch3.s':{zh:'第三章 · 51 段 · 预览含本章',en:'Chapter 3 · 51 paras · In preview'},
+    'ch4.t':{zh:'人类社会及其发展规律',en:'Human society and its laws of development'},
+    'ch4.s':{zh:'第四章 · 49 段',en:'Chapter 4 · 49 paras'},
+    'nodes3':{zh:'3 个节点',en:'3 nodes'},
+    'home.foot':{zh:'FlowReader 4.3 预览 · 示例内容为节选',en:'FlowReader 4.3 preview · Sample content is excerpted'},
+    'tab.home':{zh:'首页',en:'Home'},
+    'tab.read':{zh:'阅读',en:'Read'},
+    'tab.import':{zh:'导入',en:'Import'},
+    'tab.me':{zh:'我的',en:'Profile'},
+    'util.nodes':{zh:'节点',en:'Nodes'},
+    'util.night':{zh:'夜间',en:'Night'},
+    'rd.label':{zh:'背诵部分 · 马克思主义基本原理',en:'Memorization · Fundamentals of Marxism'},
+    'rd.sub':{zh:'点任意段落——或任意一个词——从那里开始 · 聚焦块会随朗读在词间滑动',en:'Tap any paragraph — or any single word — to start there · the focus block glides across the words as it plays'},
+    'ec.done':{zh:'本章读完啦',en:'Chapter complete'},
+    'ec.next':{zh:'下一章：第三章 认识世界和改造世界 · 7 段预览节选',en:'Next: Chapter 3 · Knowing and Transforming the World · 7-paragraph preview excerpt'},
+    'ec.nextbtn':{zh:'下一章',en:'Next chapter'},
+    'ec.auto':{zh:'章末自动连播',en:'Auto-advance at chapter end'},
+    'ec.cancel':{zh:'取消',en:'Cancel'},
+    'ec.note':{zh:'—— 全书 2,015 段 · 47 章 ——',en:'— 2,015 paragraphs · 47 chapters in full —'},
+    'ec2.done':{zh:'预览节选读完啦',en:'Preview excerpt complete'},
+    'ec2.p':{zh:'第二、三章节选已读完 · 全书共 47 章，从这里继续',en:"You've finished the excerpts of Chapters 2 and 3 · the full book has 47 chapters, flowing on from here"},
+    'ec2.reread':{zh:'重读本章',en:'Re-read this chapter'},
+    'ec2.home':{zh:'回到目录',en:'Back to contents'},
+    'mm.play':{zh:'播放 / 暂停',en:'Play / Pause'},
+    'mm.tts':{zh:'朗读',en:'Read aloud'},
+    'mm.sound':{zh:'环境音',en:'Ambience'},
+    'mm.hide':{zh:'隐藏小球',en:'Hide ball'},
+    'mm.exit':{zh:'退出极简模式',en:'Exit minimal mode'},
+    'dock.speed':{zh:'流动速度',en:'Flow speed'},
+    'chip.tts':{zh:'朗读',en:'Read aloud'},
+    'chip.min':{zh:'极简',en:'Minimal'},
+    'chip.nodes':{zh:'节点',en:'Nodes'},
+    'pn.sound.h':{zh:'环境音库 · 自由混播',en:'Ambience library · mix freely'},
+    'pn.vol':{zh:'音量',en:'Volume'},
+    'pn.sound.hint':{zh:'12 段全部来自 SpritePilot 环境音集的真实录音（CC0 1.0 公共领域——可商用，无需署名）。点按播放，可多轨叠加；首次播放后浏览器会缓存录音。',en:'All 12 are real recordings from the SpritePilot ambience set (CC0 1.0 public domain — free for commercial use, no attribution needed). Tap to play; layer several at once. Recordings are cached by the browser after first play.'},
+    'pn.voice.h':{zh:'朗读语音',en:'Narration voices'},
+    'pn.eng.builtin':{zh:'内置引擎',en:'Built-in'},
+    'pn.eng.system':{zh:'系统语音',en:'System voice'},
+    'pn.zh.b':{zh:'中文 · Piper',en:'Chinese · Piper'},
+    'pn.zh.s':{zh:'zh_CN-huayan 女声 · MIT 许可 · 约 63 MB',en:'zh_CN-huayan female voice · MIT licence · ~63 MB'},
+    'pn.en.b':{zh:'英文 · Kokoro-82M',en:'English · Kokoro-82M'},
+    'pn.en.s':{zh:'量化 ONNX · Apache 2.0 · 约 92 MB · 点下载会在本页加载引擎，加载后试听与英文朗读都在本页神经合成',en:'Quantised ONNX · Apache 2.0 · ~92 MB · Download loads the engine on this page; once loaded, trials and English narration are synthesised neurally in-page'},
+    'btn.try':{zh:'试听',en:'Try'},
+    'pn.kokoro.sel':{zh:'英文语音（Kokoro）',en:'English voice (Kokoro)'},
+    'opt.heart':{zh:'Heart · 女声（美音）',en:'Heart · Female (US)'},
+    'opt.bella':{zh:'Bella · 女声（美音）',en:'Bella · Female (US)'},
+    'opt.michael':{zh:'Michael · 男声（美音）',en:'Michael · Male (US)'},
+    'opt.emma':{zh:'Emma · 女声（英音）',en:'Emma · Female (UK)'},
+    'pn.check.b':{zh:'声音自检',en:'Sound self-check'},
+    'pn.check.s':{zh:'播放一小段铃声——先确认扬声器和媒体音量没问题',en:'Plays a short chime — first confirm your speaker and media volume are fine'},
+    'pn.check.btn':{zh:'播放铃声',en:'Play chime'},
+    'pn.lang.auto':{zh:'自动识别',en:'Auto-detect'},
+    'pn.lang.zh':{zh:'中文',en:'Chinese'},
+    'pn.lang.en':{zh:'英文',en:'English'},
+    'pn.try.sys':{zh:'试听当前系统语音',en:'Try current system voice'},
+    'pn.voice.hint':{zh:'语音来自官方开源仓库：Kokoro-82M（hexgrad，Apache 2.0）· Piper zh_CN-huayan（MIT）。点英文「下载」会在本页加载 Kokoro 引擎（kokoro-js + ONNX WASM），之后试听与英文段落都在本页合成播放，加载完成会自动播放一段示例。中文 Piper 模型会缓存给 App 使用；本预览里中文朗读用系统语音，点按即同步发声。引擎失败时诊断行会写明原因并回退系统语音，绝不无声。语速跟随上方流动速度。',en:'Voices come from official open-source repos: Kokoro-82M (hexgrad, Apache 2.0) · Piper zh_CN-huayan (MIT). Downloading English loads the Kokoro engine on this page (kokoro-js + ONNX WASM); trials and English passages are then synthesised and played in-page, and a sample plays automatically once loading finishes. The Chinese Piper model is cached for the app; in this preview, Chinese narration uses the system voice, spoken synchronously on tap. If an engine fails, the diagnostics line states why and falls back to the system voice. Speed follows the flow speed above.'},
+    'pn.lang.h':{zh:'界面语言 · Language',en:'Interface language · 语言'},
+    'pn.font.h':{zh:'字体与字号',en:'Font & size'},
+    'font.serif':{zh:'衬线',en:'Serif'},
+    'font.sans':{zh:'无衬线',en:'Sans'},
+    'font.hand':{zh:'手写',en:'Hand'},
+    'font.round':{zh:'圆体',en:'Rounded'},
+    'pn.night.h':{zh:'夜间护眼模式',en:'Night eye-care mode'},
+    'night.day':{zh:'白天',en:'Day'},
+    'night.on':{zh:'夜间 · 暖纸',en:'Night · Warm paper'},
+    'pn.night.hint':{zh:'夜间模式使用暖纸色背景、暖灰文字，亮度更柔和。开启自动切换后，22:00–07:00 自动进入夜间模式；手动切换优先。',en:'Night mode uses a warm paper background with warm dark-grey text and softer brightness. With auto-switch on, night mode runs 22:00–07:00; the manual toggle takes priority.'},
+    'pn.sleep.h':{zh:'睡眠定时 · 到时自动停',en:'Sleep timer · stops automatically'},
+    'sl.15':{zh:'15 分钟',en:'15 min'},
+    'sl.30':{zh:'30 分钟',en:'30 min'},
+    'sl.45':{zh:'45 分钟',en:'45 min'},
+    'sl.60':{zh:'60 分钟',en:'60 min'},
+    'sl.ch':{zh:'本章结束',en:'Stop at chapter end'},
+    'sl.off':{zh:'关',en:'Off'},
+    'pn.sleep.hint':{zh:'锁屏控制走系统媒体会话：锁屏界面和耳机线控的播放 / 暂停、上一段 / 下一段都与 App 同步。',en:'Lock-screen controls use the system media session: play / pause and previous / next work from the lock screen and headphone remotes, in sync with the app.'},
+    'pn.nodes.h':{zh:'复习节点 · 修改即时保存',en:'Review nodes · edits save instantly'},
+    'pn.exp':{zh:'导出 JSON',en:'Export JSON'},
+    'pn.imp':{zh:'导入 JSON',en:'Import JSON'},
+    'pn.nodes.hint':{zh:'改名与删除（软删除，可恢复）都会保存。把导出的 JSON 在另一台设备导入即可恢复节点——换设备不丢失。真正的云同步将在后续版本推出。',en:'Renames and deletions (soft-delete, restorable) are saved. Import the exported JSON on another device to restore your nodes there — nothing is lost when you switch devices. True cloud sync arrives in a later version.'},
+    'pn.bm.h':{zh:'书签 · 标下来，随时跳回',en:'Bookmarks · mark it, jump back anytime'},
+    'pn.bm.ph':{zh:'给这段加个备注（可选）',en:'Add a note for this paragraph (optional)'},
+    'pn.bm.add':{zh:'添加书签',en:'Add bookmark'},
+    'pn.hist.h':{zh:'阅读历史 · 点一下回到上次位置',en:'Reading history · tap to pick up where you left off'}
+  };
+  function setLang(l){
+    LANG=l;
+    document.documentElement.lang=(l==='en'?'en':'zh-CN');
+    document.title=(l==='en'?'FlowReader 4.3 Preview':'FlowReader 4.3 预览');
+    document.querySelectorAll('[data-i18n]').forEach(function(el){ var k=el.getAttribute('data-i18n'); if(I18N[k]) el.textContent=I18N[k][l]; });
+    document.querySelectorAll('[data-i18n-ph]').forEach(function(el){ var k=el.getAttribute('data-i18n-ph'); if(I18N[k]) el.placeholder=I18N[k][l]; });
+    document.querySelectorAll('#seg-ui-lang button').forEach(function(b){ b.classList.toggle('on',b.dataset.uiLang===l); });
+    titleEl.textContent=chTitle(curChapter);
+    document.getElementById('chip-font-label').textContent='Aa · '+fontName(curFont);
+    document.getElementById('chip-voice-label').textContent=T('语音 · ','Voice · ')+(engine==='builtin'?T('内置','Built-in'):T('系统','System'));
+    document.querySelectorAll('[data-auto-toggle]').forEach(function(x){ x.textContent=autoNext?T('开','On'):T('关','Off'); });
+    if(typeof nightAutoBtn!=='undefined'&&nightAutoBtn) nightAutoBtn.textContent=T('22:00–07:00 自动切换：','Auto-switch 22:00–07:00: ')+(nightAuto?T('开','On'):T('关','Off'));
+    refreshSoundChip(); sleepUI(); render(); renderBookmarks(); renderHistory(); updateHero();
+    document.querySelectorAll('.sound-tile').forEach(function(b,i){
+      var sd=RECORDINGS[i]; if(!sd) return;
+      if(b.childNodes[1]) b.childNodes[1].textContent=(LANG==='en'?sd.name:sd.zh);
+      var h=b.querySelector('.hint2'); if(h) h.textContent=T('真实录音 · CC0','Real recording · CC0');
+    });
+  }
+  document.getElementById('seg-ui-lang').addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b||!b.dataset.uiLang) return;
+    setLang(b.dataset.uiLang);
+    toast(T('界面语言：中文','Interface language: English'));
+  });
+
+  var phone=document.getElementById('phone');
+  var viewHome=document.getElementById('view-home');
+  var viewReader=document.getElementById('view-reader');
+  var scrollEl=document.getElementById('reader-scroll');
+  var bodyEl=document.getElementById('reader-body');
+  var lineTrack=document.getElementById('line-track');
+  var lineBar=document.getElementById('line-bar');
+  /* ---------- Chapters (4.3: two chapters flow into each other) ---------- */
+  var CHAPTERS=[
+    {zh:'第二章 世界的物质性及其发展规律',en:'Chapter 2: The Materiality of the World and the Laws of Development',shortZh:'第二章',shortEn:'Chapter 2'},
+    {zh:'第三章 认识世界和改造世界',en:'Chapter 3: Knowing and Transforming the World',shortZh:'第三章',shortEn:'Chapter 3'}
+  ];
+  function chTitle(i){ return LANG==='en'?CHAPTERS[i].en:CHAPTERS[i].zh; }
+  function chShort(i){ return LANG==='en'?CHAPTERS[i].shortEn:CHAPTERS[i].shortZh; }
+  var containers=Array.prototype.slice.call(document.querySelectorAll('.ch-content'));
+  var curChapter=0, curBox=containers[0];
+  var paras=Array.prototype.slice.call(curBox.querySelectorAll('.para'));
+  var btnPlay=document.getElementById('btn-play');
+  var rbar=document.getElementById('rbar');
+  var countEl=document.getElementById('para-count');
+  var titleEl=document.getElementById('reader-title');
+  var toastEl=document.getElementById('toast');
+  var idx=0, curUnit=0, playing=false, speed=1, speakSeq=0;
+  var focusTimer=null, unitMs=120, resumeTimer=null;
+
+  function toast(msg){ toastEl.textContent=msg; toastEl.classList.add('show'); clearTimeout(toastEl._t); toastEl._t=setTimeout(function(){toastEl.classList.remove('show')},2400); }
+  function show(view){
+    viewHome.classList.toggle('active',view==='home');
+    viewReader.classList.toggle('active',view==='reader');
+  }
+
+  /* ---------- Word-by-word splitting: the focus block lives inside the text ---------- */
+  /* Small built-in dictionary (two-character words): Chinese focus units are split by longest match, 1–2 characters each, never whole sentences */
+  var ZH_WORDS={};
+  '哲学,基本,问题,思维,存在,关系,包括,两个,方面,一是,二是,何者,第一,不同,回答,划分,唯物,主义,唯心,辩证,可知,物质,依赖,意识,反映,客观,实在,唯一,特性,运动,方式,时间,空间,形式,人脑,机能,属性,世界,主观,映象,能动,作用,能够,认识,尊重,规律,基础,改造,永恒,发展,实质,事物,前进,上升,产生,灭亡,必然,战胜,因为,符合,趋势,具有,强大,生命,对立,统一,核心,揭示,源泉,动力,在于,内部,矛盾,同一,斗争,共同,推动,变化,普遍,特殊,贯穿,始终,特点,坚持,具体,分析,量变,质变,状态,必要,准备,结果,开辟,道路,重视,积累,同时,抓住,时机,促成,否定,迂回,曲折,充满,信心,做好,克服,困难,联系,多样,条件,观点,反对,孤立,静止,整体,任何,不能,原因,前后,相继,彼此,制约,一对,范畴,相互,依存,转化,一定,可以,变为,可能,现实,潜在,尚未,实现,已经,立足,创造,内容,决定,适合,促进,阻碍,善于,根据,及时,调整,本质,现象,表现,根本,性质,表面,特征,透过,假象,迷惑,学习,本章,考试,高频,考点,解决,方法,我们,你们,他们,自己,什么,怎么,这样,那样,知道,需要,应该,通过,进行,现在,时候,一切,所有,之间,以后,以前,其中,其他,以及,或者,但是,而且,所以,如果,只是,不过,还是,就是,没有,有的,有些,一个,一种,不会,不要,也要,还要'.split(',').forEach(function(w){ ZH_WORDS[w]=1; });
+  function segmentZh(run){
+    var out=[], i=0;
+    while(i<run.length){
+      if(i+1<run.length && ZH_WORDS[run.substr(i,2)]){ out.push(run.substr(i,2)); i+=2; }
+      else { out.push(run.charAt(i)); i+=1; }
+    }
+    return out;
+  }
+  function tokenize(text){
+    var raw=text.match(/[\u4e00-\u9fff]+|[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*|\s+|[^\w\s]/g)||[];
+    var out=[];
+    raw.forEach(function(t){
+      if(/^[\u4e00-\u9fff]+$/.test(t)){ segmentZh(t).forEach(function(u){ out.push(u); }); }
+      else if(/^\s+$/.test(t)||/^[^\w\s]$/.test(t)){ if(out.length) out[out.length-1]+=t; else out.push(t); }
+      else out.push(t);
+    });
+    return out.filter(function(t){ return t.length; });
+  }
+  function splitPara(p){
+    if(p._units) return;
+    var units=[];
+    function process(node){
+      Array.prototype.slice.call(node.childNodes).forEach(function(ch){
+        if(ch.nodeType===3){
+          var frag=document.createDocumentFragment();
+          tokenize(ch.textContent).forEach(function(tok){
+            var s=document.createElement('span'); s.className='u'; s.textContent=tok;
+            s.addEventListener('click',function(e){ e.stopPropagation(); unitJump(p,s); });
+            frag.appendChild(s); units.push(s);
+          });
+          node.replaceChild(frag,ch);
+        } else if(ch.nodeType===1){
+          if(ch.classList.contains('en-note')) return;
+          process(ch);
+        }
+      });
+    }
+    process(p);
+    p._units=units;
+    var off=0;
+    units.forEach(function(u){ u._off=off; off+=u.textContent.length; });
+    p._spoken=units.map(function(u){ return u.textContent; }).join('');
+  }
+  function unitJump(p,unitEl){
+    idx=paras.indexOf(p); if(idx<0) return;
+    curUnit=p._units.indexOf(unitEl);
+    render(); scrollToCurrent();
+    if(playing){ if(ttsOn) speakCurrent(); startFocus(); }
+  }
+
+  /* ---------- Minimal mode: one flowing line of text ---------- */
+  var lineSegs=[];
+  function buildLine(){
+    lineTrack.innerHTML=''; lineSegs=[];
+    paras.forEach(function(p,i){
+      if(i>0){ var sep=document.createElement('span'); sep.className='line-sep'; lineTrack.appendChild(sep); }
+      var arr=[];
+      (p._units||[]).forEach(function(u,j){
+        var s=document.createElement('span'); s.className='line-unit'; s.textContent=u.textContent.replace(/\s+$/,'');
+        /* English words get trailing spacing: flex layout swallows trailing spaces, so use a margin — words never stick together */
+        if(/[A-Za-z0-9]$/.test(s.textContent)&&/\s$/.test(u.textContent)) s.classList.add('en-sp');
+        (function(pi,ui){ s.addEventListener('click',function(e){ e.stopPropagation(); idx=pi; curUnit=ui; render(); if(playing){ if(ttsOn) speakCurrent(); startFocus(); } }); })(i,j);
+        lineTrack.appendChild(s); arr.push(s);
+      });
+      lineSegs.push(arr);
+    });
+  }
+  function updateLineFocus(anim){
+    lineSegs.forEach(function(arr,i){
+      arr.forEach(function(s,j){
+        s.classList.toggle('cur',i===idx&&j===curUnit);
+        s.classList.toggle('read',i<idx||(i===idx&&j<curUnit));
+      });
+    });
+    var arr=lineSegs[idx]; if(!arr||!arr.length) return;
+    var unit=arr[Math.min(curUnit,arr.length-1)]; if(!unit) return;
+    var vp=lineTrack.parentElement; var w=vp.clientWidth; if(!w) return;
+    var x=w*0.38-(unit.offsetLeft+unit.offsetWidth/2);
+    lineTrack.style.transitionDuration=(anim&&playing)?unitMs+'ms':'300ms';
+    lineTrack.style.transitionTimingFunction=(anim&&playing)?'linear':'ease';
+    lineTrack.style.transform='translateX('+x+'px)';
+    lineBar.style.width=((idx+curUnit/Math.max(1,arr.length))/paras.length*100)+'%';
+    /* Floating-ball avoidance: when the focus word slides near the ball, the ball fades so it never covers text */
+    var ballEl=document.getElementById('mini-ball');
+    if(ballEl&&phone.classList.contains('minimal')&&ballEl.style.display!=='none'){
+      var br=ballEl.getBoundingClientRect(), ur=unit.getBoundingClientRect();
+      var overlap=!(ur.right<br.left-4||ur.left>br.right+4||ur.bottom<br.top||ur.top>br.bottom);
+      ballEl.classList.toggle('faded',overlap);
+    }
+  }
+
+  /* ---------- Rendering ---------- */
+  function paintUnits(){
+    paras.forEach(function(p,i){
+      (p._units||[]).forEach(function(u,j){
+        u.classList.toggle('cur',i===idx&&j===curUnit);
+        u.classList.toggle('read',i===idx&&j<curUnit);
+      });
+    });
+  }
+  function render(){
+    paras.forEach(function(p,i){
+      p.classList.toggle('current',i===idx);
+      p.classList.toggle('seen',i<idx);
+    });
+    paintUnits();
+    var pct=(idx+1)/paras.length*100;
+    rbar.style.width=pct+'%';
+    countEl.textContent=paraLabel(idx+1,paras.length);
+    var mp=document.getElementById('mm-pos');
+    if(mp) mp.textContent=paraLabel(idx+1,paras.length)+(ttsOn?(playing?T(' · 朗读同步中',' · reading along'):T(' · 朗读已开',' · read-aloud on')):'');
+    updateLineFocus(false);
+    recordHistory();
+  }
+  function ensureUnitVisible(){
+    if(phone.classList.contains('minimal')) return;
+    var p=paras[idx]; if(!p||!p._units||!p._units.length) return;
+    var u=p._units[Math.min(curUnit,p._units.length-1)]; if(!u) return;
+    var r=u.getBoundingClientRect(), sr=scrollEl.getBoundingClientRect();
+    if(r.bottom>sr.bottom-80||r.top<sr.top+100){
+      scrollEl.scrollTo({top:Math.max(0,scrollEl.scrollTop+(r.top-sr.top)-scrollEl.clientHeight*0.35),behavior:'smooth'});
+    }
+  }
+  function scrollToCurrent(){
+    if(phone.classList.contains('minimal')){ updateLineFocus(true); return; }
+    var el=paras[idx]; if(!el) return;
+    var target=el.offsetTop - scrollEl.clientHeight*0.32;
+    scrollEl.scrollTo({top:Math.max(0,target),behavior:'smooth'});
+    setTimeout(ensureUnitVisible,380);
+  }
+
+  /* ---------- Focus advance (speed follows the rate setting) ---------- */
+  function paraDuration(){
+    var p=paras[idx]; var len=p?((p._spoken||p.textContent).length):60;
+    return Math.max(2200,len*95)/speed;
+  }
+  function stopFocus(){ if(focusTimer){ clearTimeout(focusTimer); focusTimer=null; } }
+  function startFocus(){
+    stopFocus();
+    var p=paras[idx]; if(!p||!p._units||!p._units.length) return;
+    unitMs=Math.max(28,paraDuration()/p._units.length);
+    paintUnits(); updateLineFocus(true);
+    focusTimer=setTimeout(stepUnit,unitMs);
+  }
+  function stepUnit(){
+    if(!playing) return;
+    var p=paras[idx]; if(!p||!p._units) return;
+    if(curUnit<p._units.length-1){
+      curUnit++; paintUnits(); updateLineFocus(true); ensureUnitVisible();
+      focusTimer=setTimeout(stepUnit,unitMs);
+    } else {
+      curUnit=p._units.length; paintUnits(); updateLineFocus(true);
+      if(!ttsOn) advance();
+      /* In read-aloud mode, wait for the utterance to end before advancing; focus rests at the paragraph end */
+    }
+  }
+  function syncFocus(charIndex){
+    var p=paras[idx]; if(!p||!p._units) return;
+    var u=p._units, target=curUnit;
+    for(var i=0;i<u.length;i++){
+      var start=u[i]._off, end=(i+1<u.length)?u[i+1]._off:Infinity;
+      if(charIndex>=start&&charIndex<end){ target=i; break; }
+      if(i===u.length-1) target=u.length-1;
+    }
+    stepTarget=target; runStepper();
+  }
+  /* Single-step driver: moves one unit at a time; when audio runs ahead it catches up step by step, never jumping */
+  var stepTarget=null, stepTimer=null;
+  function runStepper(){
+    if(stepTimer) return;
+    stepTimer=setInterval(function(){
+      if(stepTarget===null||curUnit===stepTarget){ clearInterval(stepTimer); stepTimer=null; return; }
+      curUnit+=stepTarget>curUnit?1:-1;
+      paintUnits(); updateLineFocus(true); ensureUnitVisible();
+    },26);
+  }
+
+  /* ---------- Narration TTS: built-in engines first, system voice as fallback ---------- */
+  var ttsOn=false, langMode='auto', engine='builtin', chosenVoiceURI='', voices=[];
+  var statusEl=document.getElementById('engine-status');
+  function setStatus(t){ if(statusEl) statusEl.textContent=t; }
+  function loadVoices(){
+    if(!('speechSynthesis' in window)) return;
+    voices=window.speechSynthesis.getVoices()||[];
+    var sel=document.getElementById('voice-select');
+    var cur=sel.value;
+    sel.innerHTML='';
+    var opt=document.createElement('option'); opt.value=''; opt.textContent='Auto (match by paragraph language)'; sel.appendChild(opt);
+    voices.forEach(function(v){
+      if(langMode==='zh' && v.lang.indexOf('zh')!==0) return;
+      if(langMode==='en' && v.lang.indexOf('en')!==0) return;
+      var o=document.createElement('option'); o.value=v.voiceURI;
+      o.textContent=v.name+' · '+v.lang; sel.appendChild(o);
+    });
+    if(cur) sel.value=cur;
+    chosenVoiceURI=sel.value;
+  }
+  if('speechSynthesis' in window){ loadVoices(); window.speechSynthesis.onvoiceschanged=loadVoices; }
+  document.getElementById('voice-select').addEventListener('change',function(){ chosenVoiceURI=this.value; if(ttsOn&&playing) speakCurrent(); });
+  function detectLang(text){
+    var en=(text.match(/[A-Za-z]/g)||[]).length;
+    var zh=(text.match(/[\u4e00-\u9fff]/g)||[]).length;
+    return en>zh*0.6?'en-US':'zh-CN';
+  }
+  function pickVoice(lang){
+    if(chosenVoiceURI){ for(var i=0;i<voices.length;i++) if(voices[i].voiceURI===chosenVoiceURI) return voices[i]; }
+    var pre=lang.slice(0,2);
+    for(var j=0;j<voices.length;j++) if(voices[j].lang.indexOf(pre)===0) return voices[j];
+    return null;
+  }
+  function updateSpeakStatus(lang){
+    var key=lang.indexOf('zh')===0?'zh':'en';
+    if(engine==='builtin'&&kokoroTTS&&key==='en') setStatus(T('当前发声：Kokoro 神经合成（本页）','Now speaking: Kokoro neural synthesis (in-page)'));
+    else if(engine==='builtin'&&DL[key].done) setStatus(T('当前发声：系统语音（点按同步发声）· ','Now speaking: system voice (spoken synchronously on tap) · ')+(key==='zh'?T('Piper 中文模型已缓存给 App 内引擎','Piper Chinese model cached for the in-app engine'):T('Kokoro 已缓存','Kokoro cached')));
+    else if(engine==='builtin') setStatus(T('当前发声：系统语音（点按同步发声）· 在语音面板下载可加载内置引擎','Now speaking: system voice (spoken synchronously on tap) · Download in the Voice panel to load the built-in engine'));
+    else setStatus(T('当前发声：系统语音（点按同步发声）','Now speaking: system voice (spoken synchronously on tap)'));
+  }
+  var diagEl=document.getElementById('diag-line');
+  function diag(msg){
+    if(!diagEl) return;
+    var ctxState=ACtx?ACtx.state:'not created';
+    var vcount=('speechSynthesis' in window)?(window.speechSynthesis.getVoices()||[]).length:0;
+    diagEl.textContent=T('音频诊断：','Audio diagnostics: ')+msg+T(' · 音频上下文 ',' · audio context ')+ctxState+' · '+vcount+T(' 个系统语音 · 请确认媒体音量已开、未静音',' system voices · check media volume is up and not muted');
+  }
+  function wakeAudio(){
+    /* v4 silence root-cause fix: resume() must be awaited inside the user gesture, never fire-and-forget */
+    if(!ensureAudio()){ diag("This browser doesn't support Web Audio"); return Promise.resolve(false); }
+    var ctx=ACtx;
+    var p=ctx.state==='suspended'?ctx.resume():Promise.resolve();
+    return p.then(function(){
+      try{ var b=ctx.createBuffer(1,1,ctx.sampleRate); var src=ctx.createBufferSource(); src.buffer=b; src.connect(ctx.destination); src.start(0); }catch(e){}
+      diag(ctx.state==='running'?'Audio is awake and can sound':'Audio context is still '+ctx.state+' — tap the button once more');
+      return ctx.state==='running';
+    }).catch(function(err){ diag('Audio wake-up failed: '+(err&&err.message?err.message:err)); return false; });
+  }
+  /* ---------- Sound self-check + trials (synchronous-speak fix) ---------- */
+  var sharedAudio=document.createElement('audio');
+  sharedAudio.setAttribute('playsinline',''); sharedAudio.preload='auto'; sharedAudio.style.display='none';
+  document.body.appendChild(sharedAudio);
+  var SILENT_WAV='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+  function unlockAudioEl(){ try{ sharedAudio.src=SILENT_WAV; var pr=sharedAudio.play(); if(pr&&pr.catch) pr.catch(function(){}); }catch(e){} }
+  function playChime(){
+    unlockAudioEl();
+    wakeAudio().then(function(){
+      if(!ensureAudio()){ diag("This browser doesn't support Web Audio; self-check unavailable"); return; }
+      var ctx=ACtx,t=ctx.currentTime+0.03;
+      [[523.25,0],[659.25,0.16],[783.99,0.32]].forEach(function(n){
+        var o=ctx.createOscillator(),g=ctx.createGain();
+        o.type='sine'; o.frequency.value=n[0];
+        g.gain.setValueAtTime(0.0001,t+n[1]);
+        g.gain.exponentialRampToValueAtTime(0.22,t+n[1]+0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001,t+n[1]+0.34);
+        o.connect(g); g.connect(ctx.destination); o.start(t+n[1]); o.stop(t+n[1]+0.38);
+      });
+      diag('Self-check chime played (3 notes) · if you heard it, your speaker and media volume are fine — any remaining issue is the voice engine');
+      setStatus(T('自检完成：铃声已播放 · 音频上下文 ','Self-check done: chime played · audio context ')+ctx.state+' · '+ctx.sampleRate+' Hz');
+    });
+  }
+  function trialSpeak(lang){
+    /* Key fix: speak() must be issued synchronously inside the tap gesture — wrapping it in Promise.then loses gesture activation and goes silent */
+    unlockAudioEl(); wakeAudio();
+    if(!('speechSynthesis' in window)){ diag('This browser has no system speech API; trial unavailable'); toast(T('此浏览器不支持朗读试听',"This browser doesn't support narration trials")); return; }
+    loadVoices();
+    try{ window.speechSynthesis.cancel(); }catch(e){}
+    var sample=lang==='zh'?'你好，这是 FlowReader 的朗读试听。':'Hello, this is a FlowReader voice preview.';
+    var u=new SpeechSynthesisUtterance(sample);
+    u.lang=lang==='zh'?'zh-CN':'en-US';
+    var v=pickVoice(u.lang); if(v) u.voice=v;
+    u.rate=1;
+    u.onstart=function(){ diag('Trial playing ('+(lang==='zh'?'Chinese':'English')+' · voice '+(v?v.name:'default')+') · you should hear it now'); };
+    u.onend=function(){ diag('Trial finished · if you heard nothing, run the chime self-check'); };
+    u.onerror=function(ev){ diag('Trial error: '+ev.error+' · shown here, never silent'); };
+    try{ window.speechSynthesis.speak(u); window.speechSynthesis.resume(); diag('Trial sent synchronously ('+(lang==='zh'?'Chinese':'English')+' · voice '+(v?v.name:'default')+') · waiting for playback…'); }
+    catch(e){ diag('Trial failed to send: '+e.message); }
+  }
+  function trialEn(){
+    if(kokoroTTS){ unlockAudioEl(); neuralSpeak('Hello, this is FlowReader, speaking with the built in Kokoro voice.',null); return; }
+    trialSpeak('en');
+    if(kokoroState==='idle') diag('English trial sent with the system voice · Download on the English row loads the Kokoro neural engine on this page; trials then use neural synthesis');
+  }
+  /* ---------- Kokoro neural synthesis (runs on this page, kokoro-js + ONNX WASM) ---------- */
+  var kokoroTTS=null, kokoroState='idle';
+  function floatToWavBlob(samples,rate){
+    var n=samples.length, buf=new ArrayBuffer(44+n*2), v=new DataView(buf);
+    function ws(off,s){ for(var i=0;i<s.length;i++) v.setUint8(off+i,s.charCodeAt(i)); }
+    ws(0,'RIFF'); v.setUint32(4,36+n*2,true); ws(8,'WAVE'); ws(12,'fmt '); v.setUint32(16,16,true);
+    v.setUint16(20,1,true); v.setUint16(22,1,true); v.setUint32(24,rate,true); v.setUint32(28,rate*2,true);
+    v.setUint16(32,2,true); v.setUint16(34,16,true); ws(36,'data'); v.setUint32(40,n*2,true);
+    for(var i=0;i<n;i++){ var s=Math.max(-1,Math.min(1,samples[i])); v.setInt16(44+i*2,s<0?s*0x8000:s*0x7FFF,true); }
+    return new Blob([buf],{type:'audio/wav'});
+  }
+  function playBlob(blob,onDone){
+    var url=URL.createObjectURL(blob);
+    sharedAudio.src=url;
+    sharedAudio.onended=function(){ URL.revokeObjectURL(url); diag('Synthesised audio finished · if you heard nothing, run the chime self-check'); if(onDone) onDone(); };
+    sharedAudio.onerror=function(){ URL.revokeObjectURL(url); diag('Synthesised audio failed to play'); if(onDone) onDone(); };
+    var pr=sharedAudio.play();
+    if(pr&&pr.then){ pr.then(function(){ diag('Neural audio playing · real Kokoro synthesis, generated on this page'); }).catch(function(e){ diag('Playback blocked by the browser: '+e.message+' · tap Try once more'); if(onDone) onDone(); }); }
+  }
+  function neuralSpeak(text,onDone){
+    if(!kokoroTTS){ if(onDone) onDone(); return; }
+    diag('Kokoro synthesising… ('+text.length+' chars)');
+    kokoroTTS.generate(text,{voice:document.getElementById('kokoro-voice').value}).then(function(audio){
+      var blob=null;
+      if(audio&&audio.toBlob){ try{ blob=audio.toBlob(); }catch(e){} }
+      if(!blob&&audio&&audio.audio&&audio.sampling_rate) blob=floatToWavBlob(audio.audio,audio.sampling_rate);
+      if(!blob){ diag('Kokoro returned an unplayable audio format — fell back'); if(onDone) onDone(); return; }
+      playBlob(blob,onDone);
+    }).catch(function(err){ diag('Kokoro synthesis failed: '+(err&&err.message?err.message:err)+' · fell back to the system voice'); if(onDone) onDone(); });
+  }
+  function loadKokoro(){
+    if(kokoroTTS||kokoroState==='loading') return;
+    kokoroState='loading';
+    DL.en.btn.textContent=T('加载中…','Loading…'); DL.en.track.classList.add('show'); DL.en.bar.style.width='4%';
+    diag('Loading the Kokoro engine: fetching kokoro-js from CDN; first load downloads a ~92 MB model — keep your connection on…');
+    setStatus(T('Kokoro 加载中 · 就绪后英文试听与朗读在本页合成','Kokoro loading · once ready, English trials and narration are synthesised in-page'));
+    var imp;
+    try{ imp=import('https://cdn.jsdelivr.net/npm/kokoro-js/+esm'); }catch(e){ imp=Promise.reject(e); }
+    imp.then(function(mod){
+      return mod.KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX',{
+        dtype:'q8', device:'wasm',
+        progress_callback:function(p){
+          if(p&&p.status==='progress'){
+            var pct=p.progress!=null?Math.round(p.progress):null;
+            if(pct!=null&&/model/.test(p.file||'')) DL.en.bar.style.width=pct+'%';
+            diag('Kokoro downloading: '+(p.file||'')+(pct!=null?' · '+pct+'%':''));
+          }
+        }
+      });
+    }).then(function(tts){
+      kokoroTTS=tts; kokoroState='ready'; DL.en.done=true;
+      DL.en.bar.style.width='100%'; DL.en.btn.textContent=T('就绪','Ready'); DL.en.btn.classList.add('done');
+      setStatus(T('当前发声：Kokoro 神经合成（本页）· 英文试听与段落直接合成播放','Now speaking: Kokoro neural synthesis (in-page) · English trials and passages are synthesised and played directly'));
+      diag('Kokoro neural engine ready · playing an English sample…');
+      neuralSpeak('Hello, this is FlowReader, speaking with the built in Kokoro voice.',null);
+    }).catch(function(err){
+      kokoroState='error';
+      DL.en.btn.textContent=T('重试','Retry'); DL.en.bar.style.width='0%';
+      diag('Kokoro failed to load: '+(err&&err.message?err.message:err)+' · English trials fell back to the system voice, never silent');
+      setStatus(T('当前发声：系统语音（点按同步发声）· Kokoro 加载失败——见诊断行','Now speaking: system voice (spoken synchronously on tap) · Kokoro failed to load — see diagnostics'));
+    });
+  }
+  function speakCurrent(){
+    if(!ttsOn) return;
+    var seq=++speakSeq;
+    var p=paras[idx]; if(!p) return;
+    var text=(p._spoken||p.textContent).trim();
+    var lang=langMode==='auto'?detectLang(text):(langMode==='zh'?'zh-CN':'en-US');
+    /* English + built-in engine ready: synthesise in-page, advance when playback ends */
+    if(engine==='builtin'&&kokoroTTS&&lang.indexOf('en')===0){
+      setStatus(T('当前发声：Kokoro 神经合成（本页）· 正在合成第 ','Now speaking: Kokoro neural synthesis (in-page) · synthesising paragraph ')+(idx+1)+T(' 段',''));
+      neuralSpeak(text,function(){ if(seq===speakSeq&&playing&&ttsOn) advance(); });
+      return;
+    }
+    if(!('speechSynthesis' in window)){ diag('This browser has no system speech; narration unavailable'); return; }
+    updateSpeakStatus(lang);
+    try{ window.speechSynthesis.cancel(); }catch(e){}
+    if(seq!==speakSeq||!playing||!ttsOn) return;
+    var u=new SpeechSynthesisUtterance(text);
+    u.lang=lang;
+    var v=pickVoice(lang); if(v) u.voice=v;
+    u.rate=Math.max(0.5,Math.min(2.2,speed));
+    u.onstart=function(){ if(seq===speakSeq) diag('Narration playing · paragraph '+(idx+1)+' ('+lang+')'); };
+    u.onboundary=function(e){ if(seq===speakSeq&&typeof e.charIndex==='number') syncFocus(e.charIndex); };
+    u.onend=function(){ if(seq===speakSeq&&playing&&ttsOn) advance(); };
+    u.onerror=function(ev){
+      diag('Narration error: '+ev.error);
+      if(seq!==speakSeq||!playing||!ttsOn) return;
+      if(ev.error==='canceled'||ev.error==='interrupted') return;
+      setTimeout(function(){ if(seq===speakSeq&&playing&&ttsOn) advance(); },paraDuration());
+    };
+    try{ window.speechSynthesis.speak(u); window.speechSynthesis.resume(); }catch(e){ diag('Narration failed to send: '+e.message); }
+  }
+
+  /* ---------- Built-in voice downloads (real model files + progress, cached for offline use) ---------- */
+  var DL={
+    zh:{url:'https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/huayan/medium/zh_CN-huayan-medium.onnx',done:false,busy:false},
+    en:{url:'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx',done:false,busy:false}
+  };
+  DL.zh.btn=document.getElementById('dl-zh'); DL.zh.bar=document.getElementById('dl-zh-bar'); DL.zh.track=document.getElementById('dl-zh-track');
+  DL.en.btn=document.getElementById('dl-en'); DL.en.bar=document.getElementById('dl-en-bar'); DL.en.track=document.getElementById('dl-en-track');
+  function finishDl(key,blob){
+    var rec=DL[key]; rec.done=true; rec.busy=false;
+    rec.bar.style.width='100%'; rec.btn.textContent=T('已下载','Downloaded'); rec.btn.classList.add('done');
+    if('caches' in window){ caches.open('flowreader-voices').then(function(c){ return c.put(rec.url,new Response(blob)); }).catch(function(){}); }
+    setStatus(T('内置语音已缓存 · ','Built-in voice cached · ')+(key==='zh'?T('中文 Piper','Chinese Piper'):T('英文 Kokoro','English Kokoro'))+T('，可离线使用 · 当前发声：系统语音',', available offline · Now speaking: system voice'));
+    toast(T((key==='zh'?'中文':'英文')+'内置语音已下载并缓存',(key==='zh'?'Chinese':'English')+' built-in voice downloaded and cached'));
+  }
+  function downloadModel(key){
+    var rec=DL[key]; if(rec.busy||rec.done) return;
+    rec.busy=true; rec.track.classList.add('show'); rec.btn.textContent=T('下载中…','Downloading…');
+    fetch(rec.url).then(function(res){
+      if(!res.ok) throw new Error('http '+res.status);
+      var total=parseInt(res.headers.get('Content-Length')||'0',10);
+      if(!res.body||!res.body.getReader){ return res.blob().then(function(b){ finishDl(key,b); }); }
+      var reader=res.body.getReader(); var chunks=[]; var got=0;
+      function pump(){ return reader.read().then(function(r){
+        if(r.done){ finishDl(key,new Blob(chunks)); return; }
+        chunks.push(r.value); got+=r.value.length;
+        var pct=total?Math.round(got/total*100):Math.min(95,Math.round(got/1000000));
+        rec.bar.style.width=pct+'%';
+        rec.btn.textContent=T('下载中 ','Downloading ')+(got/1048576).toFixed(0)+' MB'+(total?' · '+pct+'%':'');
+        return pump();
+      }); }
+      return pump();
+    }).catch(function(){
+      rec.busy=false; rec.btn.textContent=T('重试','Retry'); rec.bar.style.width='0%';
+      setStatus(T('内置语音下载失败——已回退系统语音 · 当前发声：系统语音','Built-in voice download failed — fell back to the system voice · Now speaking: system voice'));
+      toast(T('语音下载失败——已回退系统语音','Voice download failed — fell back to the system voice'));
+    });
+  }
+  DL.zh.btn.addEventListener('click',function(){ downloadModel('zh'); });
+  document.getElementById('trial-zh').addEventListener('click',function(){ trialSpeak('zh'); });
+  document.getElementById('trial-en').addEventListener('click',function(){ trialEn(); });
+  document.getElementById('trial-sys').addEventListener('click',function(){ trialSpeak(langMode==='en'?'en':'zh'); });
+  document.getElementById('btn-selfcheck').addEventListener('click',function(){ playChime(); });
+  DL.en.btn.addEventListener('click',function(){ loadKokoro(); });
+  document.getElementById('seg-engine').addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b) return;
+    this.querySelectorAll('button').forEach(function(x){ x.classList.remove('on'); });
+    b.classList.add('on'); engine=b.dataset.engine;
+    document.getElementById('builtin-box').hidden=engine!=='builtin';
+    document.getElementById('system-box').hidden=engine!=='system';
+    document.getElementById('chip-voice-label').textContent=T('语音 · ','Voice · ')+(engine==='builtin'?T('内置','Built-in'):T('系统','System'));
+    if(ttsOn&&playing) speakCurrent();
+  });
+
+  /* ---------- Playback advance ---------- */
+  function setPlayIcons(){
+    document.getElementById('play-ic').innerHTML=playing?ICONS.pause:ICONS.play;
+    document.getElementById('mm-play-ic').innerHTML=playing?ICONS.pause:ICONS.play;
+  }
+  function advance(){
+    if(idx<paras.length-1){ idx++; curUnit=0; render(); scrollToCurrent(); if(ttsOn) speakCurrent(); startFocus(); }
+    else { onChapterEnd(); }
+  }
+  function play(){
+    wakeAudio();
+    playing=true; setPlayIcons(); render(); scrollToCurrent();
+    if('mediaSession' in navigator){ try{ navigator.mediaSession.playbackState='playing'; }catch(e){} }
+    if(ttsOn) speakCurrent();
+    startFocus();
+    if('speechSynthesis' in window){
+      clearInterval(resumeTimer);
+      resumeTimer=setInterval(function(){ try{ if(window.speechSynthesis.speaking&&!window.speechSynthesis.paused) window.speechSynthesis.resume(); }catch(e){} },4000);
+    }
+  }
+  function pause(){
+    playing=false; setPlayIcons(); stopFocus(); clearInterval(resumeTimer);
+    if('mediaSession' in navigator){ try{ navigator.mediaSession.playbackState='paused'; }catch(e){} }
+    speakSeq++; try{ sharedAudio.pause(); }catch(e){}
+    if('speechSynthesis' in window){ try{ window.speechSynthesis.cancel(); }catch(e){} }
+  }
+  btnPlay.addEventListener('click',function(){ playing?pause():play(); });
+  function wirePara(p){
+    if(p._wired) return; p._wired=true;
+    p.addEventListener('click',function(){ var i=paras.indexOf(p); if(i<0) return; idx=i; curUnit=0; render(); scrollToCurrent(); if(playing){ if(ttsOn) speakCurrent(); startFocus(); } });
+  }
+  paras.forEach(wirePara);
+
+  /* ---------- Chapter switching / next chapter / auto-play ---------- */
+  var autoNext=false, countTimer=null, countLeft=0;
+  function stopCountdown(){
+    if(countTimer){ clearInterval(countTimer); countTimer=null; }
+    document.querySelectorAll('.ec-count').forEach(function(c){ c.hidden=true; });
+  }
+  function startCountdown(){
+    stopCountdown();
+    if(curChapter>=CHAPTERS.length-1) return;
+    var card=curBox.querySelector('.end-card'); if(!card) return;
+    var box=card.querySelector('.ec-count'), txt=card.querySelector('[data-count-text]');
+    countLeft=3; box.hidden=false; txt.textContent=T('3 秒后进入下一章','Next chapter in 3s');
+    countTimer=setInterval(function(){
+      countLeft--;
+      if(countLeft<=0){
+        stopCountdown();
+        setChapter(curChapter+1);
+        play();
+        return;
+      }
+      txt.textContent=(LANG==='en'?(countLeft+'s to the next chapter'):(countLeft+' 秒后进入下一章'));
+    },1000);
+  }
+  function onChapterEnd(){
+    pause();
+    if(sleepMode==='chapter'){ sleepFinish(T('本章读完 · 睡眠定时已停止一切，明天见','Chapter finished · sleep timer stopped everything. See you tomorrow')); return; }
+    var card=curBox.querySelector('.end-card');
+    if(card){
+      var target=card.offsetTop - scrollEl.clientHeight*0.28;
+      setTimeout(function(){ scrollEl.scrollTo({top:Math.max(0,target),behavior:'smooth'}); },80);
+    }
+    if(autoNext&&curChapter<CHAPTERS.length-1){ startCountdown(); toast(T('本章读完 · 3 秒后自动进入下一章','Chapter done · next chapter starts automatically in 3s')); }
+    else toast(curChapter<CHAPTERS.length-1?T('本章读完 · 用章末卡片进入下一章','Chapter done · use the card at the end for the next chapter'):T('预览节选已读完','Preview excerpts finished'));
+  }
+  function setChapter(i,opts){
+    opts=opts||{};
+    stopCountdown();
+    curChapter=i; curBox=containers[i];
+    containers.forEach(function(c,j){ c.hidden=j!==i; });
+    paras=Array.prototype.slice.call(curBox.querySelectorAll('.para'));
+    paras.forEach(function(p){ splitPara(p); wirePara(p); });
+    titleEl.textContent=chTitle(i);
+    idx=0; curUnit=0;
+    buildLine(); buildNodes(); render();
+    scrollEl.scrollTo({top:0});
+    if(!opts.silent) toast(T('正在读：','Now reading: ')+chTitle(i));
+  }
+  function jumpTo(ch,pi){
+    if(ch!==curChapter) setChapter(ch,{silent:true});
+    idx=Math.max(0,Math.min(pi,paras.length-1)); curUnit=0;
+    render(); scrollToCurrent();
+  }
+  document.querySelectorAll('[data-auto-toggle]').forEach(function(b){
+    b.addEventListener('click',function(){
+      autoNext=!autoNext;
+      document.querySelectorAll('[data-auto-toggle]').forEach(function(x){ x.textContent=autoNext?T('开','On'):T('关','Off'); x.classList.toggle('on',autoNext); });
+      toast(autoNext?T('自动连播已开 · 每章结束后 3 秒进入下一章','Auto-play on · the next chapter starts 3s after each chapter ends'):T('自动连播已关','Auto-play off'));
+    });
+  });
+  document.querySelectorAll('[data-cancel-auto]').forEach(function(b){ b.addEventListener('click',function(){ stopCountdown(); toast(T('已取消自动连播','Auto-advance cancelled')); }); });
+  document.querySelectorAll('.ec-next').forEach(function(b){
+    b.addEventListener('click',function(){
+      var act=b.dataset.action;
+      if(act==='next'){ stopCountdown(); setChapter(curChapter+1); play(); }
+      else if(act==='reread'){ stopCountdown(); idx=0; curUnit=0; render(); scrollEl.scrollTo({top:0,behavior:'smooth'}); toast(T('从本章开头重读','Re-reading from the start of this chapter')); }
+      else if(act==='home'){ pause(); show('home'); updateHero(); }
+    });
+  });
+
+  /* ---------- Reading history + bookmarks ---------- */
+  var history=[], bookmarks=[];
+  function fmtTime(d){ var h=d.getHours(), m=d.getMinutes(); return (h<10?'0':'')+h+':'+(m<10?'0':'')+m; }
+  function recordHistory(){
+    if(!paras.length) return;
+    var e=history[0];
+    if(!e||e.ch!==curChapter){ history.unshift({ch:curChapter,para:idx,time:new Date()}); if(history.length>6) history.length=6; }
+    else { e.para=idx; e.time=new Date(); }
+    renderHistory();
+  }
+  function renderHistory(){
+    var list=document.getElementById('hist-list'); if(!list) return;
+    list.innerHTML='';
+    if(!history.length){ list.innerHTML='<p class="hint">'+T('暂无阅读历史——开始阅读后，你的位置会保存在这里。','No reading history yet — once you start reading, your place is kept here.')+'</p>'; return; }
+    history.forEach(function(e){
+      var row=document.createElement('div'); row.className='node-row';
+      var main=document.createElement('div'); main.className='row-main';
+      var b=document.createElement('b'); b.textContent=chTitle(e.ch); main.appendChild(b);
+      var s=document.createElement('span'); s.textContent=(LANG==='en'?('Para '+(e.para+1)+' / '+(e.ch===curChapter?paras.length:'—')):('第 '+(e.para+1)+' / '+(e.ch===curChapter?paras.length:'—')+' 段'))+' · '+fmtTime(e.time); main.appendChild(s);
+      row.appendChild(main);
+      var go=document.createElement('button'); go.type='button'; go.className='trial-btn'; go.textContent=T('继续','Resume');
+      go.addEventListener('click',function(){ show('reader'); jumpTo(e.ch,e.para); closePanels(); toast(T('回到上次读到的位置','Back where you left off')); });
+      row.appendChild(go);
+      list.appendChild(row);
+    });
+  }
+  function renderBookmarks(){
+    var list=document.getElementById('bm-list'); if(!list) return;
+    list.innerHTML='';
+    var lbl=document.getElementById('util-bm-label');
+    if(lbl) lbl.textContent=T('书签','Bookmark')+(bookmarks.length?' · '+bookmarks.length:'');
+    if(!bookmarks.length){ list.innerHTML='<p class="hint">'+T('暂无书签。读到值得回看的段落时，点顶部的书签按钮或上方按钮标下来。','No bookmarks yet. When you reach a passage worth revisiting, tap Bookmark at the top or the button above.')+'</p>'; return; }
+    bookmarks.forEach(function(bm,bi){
+      var row=document.createElement('div'); row.className='node-row';
+      var main=document.createElement('div'); main.className='row-main';
+      var b=document.createElement('b'); b.textContent=chShort(bm.ch)+(LANG==='en'?(' · Para '+(bm.para+1)):(' · 第 '+(bm.para+1)+' 段'))+(bm.note?' · '+bm.note:''); main.appendChild(b);
+      var s=document.createElement('span'); s.textContent=bm.snip; main.appendChild(s);
+      row.appendChild(main);
+      var go=document.createElement('button'); go.type='button'; go.className='trial-btn'; go.textContent=T('跳转','Jump');
+      go.addEventListener('click',function(){ show('reader'); jumpTo(bm.ch,bm.para); closePanels(); toast(T('已跳到书签','Jumped to bookmark')); });
+      row.appendChild(go);
+      var del=document.createElement('button'); del.type='button'; del.className='trial-btn'; del.textContent=T('删除','Delete');
+      del.addEventListener('click',function(){ bookmarks.splice(bi,1); renderBookmarks(); toast(T('书签已删除','Bookmark deleted')); });
+      row.appendChild(del);
+      list.appendChild(row);
+    });
+  }
+  function addBookmark(note){
+    var p=paras[idx]; if(!p) return;
+    var snip=(p._spoken||p.textContent).trim().replace(/\s+/g,' ').slice(0,44);
+    bookmarks.unshift({ch:curChapter,para:idx,note:(note||'').trim(),snip:snip,time:new Date()});
+    renderBookmarks();
+    toast(T('书签已添加 · ','Bookmark added · ')+chShort(curChapter)+(LANG==='en'?(' para '+(idx+1)):(' 第 '+(idx+1)+' 段')));
+  }
+  document.getElementById('btn-bm-add').addEventListener('click',function(){
+    var inp=document.getElementById('bm-note');
+    addBookmark(inp?inp.value:'');
+    if(inp) inp.value='';
+  });
+  function updateHero(){
+    var e=history[0]; if(!e) return;
+    var meta=document.getElementById('hero-meta'), bar=document.getElementById('hero-bar');
+    if(meta) meta.textContent=(LANG==='en'?('Last read '+chShort(e.ch)+' · para '+(e.para+1)+' · '+fmtTime(e.time)):('上次读到 '+chShort(e.ch)+' · 第 '+(e.para+1)+' 段 · '+fmtTime(e.time)));
+    if(bar) bar.style.width=Math.max(2,Math.round((e.para+1)/Math.max(1,paras.length)*100))+'%';
+    var btn=document.getElementById('btn-start');
+    var lbl2=document.getElementById('btn-start-label'); if(lbl2) lbl2.textContent=T('继续阅读','Continue reading');
+  }
+
+  /* ---------- Navigation ---------- */
+  document.getElementById('btn-start').addEventListener('click',function(){
+    show('reader');
+    var e=history[0];
+    if(e) jumpTo(e.ch,e.para); else { render(); scrollToCurrent(); }
+    play();
+  });
+  document.querySelectorAll('[data-goto-reader]').forEach(function(b){ b.addEventListener('click',function(){ show('reader'); render(); scrollToCurrent(); }); });
+  document.querySelectorAll('[data-chapter]').forEach(function(b){
+    b.addEventListener('click',function(){
+      show('reader');
+      setChapter(parseInt(b.dataset.chapter,10),{silent:true});
+      if(b.dataset.note) toast(LANG==='en'?(b.dataset.noteEn||b.dataset.note):b.dataset.note);
+    });
+  });
+  document.getElementById('btn-back').addEventListener('click',function(){ pause(); show('home'); updateHero(); render(); });
+
+  /* ---------- Speed ---------- */
+  var speedEl=document.getElementById('speed'), speedOut=document.getElementById('speed-out');
+  speedEl.addEventListener('input',function(){ speed=parseFloat(speedEl.value); speedOut.textContent=speed.toFixed(1)+'×'; if(playing) startFocus(); });
+  speedEl.addEventListener('change',function(){ if(playing&&ttsOn) speakCurrent(); });
+
+  /* ---------- Panel open/close + tap elsewhere to collapse ---------- */
+  var panels={sound:document.getElementById('panel-sound'),voice:document.getElementById('panel-voice'),font:document.getElementById('panel-font'),sleep:document.getElementById('panel-sleep'),nodes:document.getElementById('panel-nodes')};
+  function closePanels(){ Object.keys(panels).forEach(function(k){ panels[k].classList.remove('open'); }); }
+  function togglePanel(name){
+    Object.keys(panels).forEach(function(k){ if(k!==name) panels[k].classList.remove('open'); });
+    panels[name].classList.toggle('open');
+  }
+  document.getElementById('chip-sound').addEventListener('click',function(){ togglePanel('sound'); });
+  document.getElementById('chip-voice').addEventListener('click',function(){ togglePanel('voice'); });
+  document.getElementById('chip-font').addEventListener('click',function(){ togglePanel('font'); });
+  document.getElementById('chip-sleep').addEventListener('click',function(){ togglePanel('sleep'); });
+  document.getElementById('chip-nodes').addEventListener('click',function(){ togglePanel('nodes'); });
+  /* 4.3 permanent toolbar: nodes / bookmark / timer / night */
+  document.getElementById('util-nodes').addEventListener('click',function(){ togglePanel('nodes'); });
+  document.getElementById('util-bookmark').addEventListener('click',function(){ addBookmark(''); });
+  document.getElementById('util-sleep').addEventListener('click',function(){ togglePanel('sleep'); });
+  document.getElementById('util-night').addEventListener('click',function(){
+    nightManual=!nightOn();
+    applyNight();
+    toast(nightManual?T('夜间护眼已开 · 暖纸色背景','Night eye-care on · warm paper background'):T('已切回白天模式','Back to day mode'));
+  });
+  viewReader.addEventListener('pointerdown',function(e){ if(!e.target.closest('#dock')) closePanels(); });
+  document.addEventListener('keydown',function(e){ if(e.key==='Escape') closePanels(); });
+
+  /* ---------- Ambience library (CC0 real recordings, Moodist-style mixing) ---------- */
+  var ACtx=null, master=null, masterVol=0.8;
+  function ensureAudio(){
+    if(ACtx) return true;
+    var AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC){ toast(T('此浏览器不支持环境音播放',"This browser doesn't support ambience audio")); return false; }
+    ACtx=new AC(); master=ACtx.createGain(); master.gain.value=masterVol; master.connect(ACtx.destination);
+    return true;
+  }
+  /* v4.1: ambience keeps real recordings only — synthesised sounds (noise / cafe / thunderstorm) were all removed */
+  var RECORDINGS=[
+    {id:'rain',icon:'rain',name:'Rain',zh:'雨声',file:'rain.mp3'},
+    {id:'waves',icon:'waves',name:'Ocean waves',zh:'海浪',file:'ocean.mp3'},
+    {id:'fire',icon:'fire',name:'Campfire',zh:'篝火',file:'campfire.mp3'},
+    {id:'wind',icon:'wind',name:'Wind',zh:'风声',file:'wind.mp3'},
+    {id:'forest',icon:'bird',name:'Forest birds',zh:'林间鸟鸣',file:'forest.mp3'},
+    {id:'river',icon:'river',name:'Stream',zh:'溪流',file:'river.mp3'},
+    {id:'cave',icon:'droplet',name:'Cave drips',zh:'洞穴滴水',file:'cave.mp3'},
+    {id:'night',icon:'moon',name:'Summer night',zh:'夏夜',file:'night.mp3'},
+    {id:'desert',icon:'sun',name:'Desert wind',zh:'荒漠风声',file:'desert-wind.mp3'},
+    {id:'city',icon:'city',name:'City night',zh:'城市夜晚',file:'city-night.mp3'},
+    {id:'dungeon',icon:'droplet',name:'Dungeon drips',zh:'地穴滴水',file:'dungeon.mp3'},
+    {id:'roof',icon:'roof',name:'Rain on eaves',zh:'屋檐雨声',file:'rain-roof.mp3'}
+  ];
+  var recAudios={};
+  function refreshSoundChip(){
+    var n=Object.keys(recAudios).length;
+    document.getElementById('chip-sound-label').textContent=T('环境音','Ambience')+(n?' · '+n:'');
+    document.getElementById('chip-sound').classList.toggle('on-orange',n>0);
+    return n;
+  }
+  var soundGrid=document.getElementById('sound-grid');
+  soundGrid.style.gridTemplateColumns='repeat(4,1fr)';
+  RECORDINGS.forEach(function(sd){
+    var b=document.createElement('button'); b.className='sound-tile'; b.type='button';
+    b.innerHTML='<span class="ic">'+ICONS[sd.icon]+'</span>'+(LANG==='en'?sd.name:sd.zh)+'<span class="hint2">'+T('真实录音 · CC0','Real recording · CC0')+'</span>';
+    b.addEventListener('click',function(){
+      wakeAudio();
+      if(recAudios[sd.id]){
+        var a0=recAudios[sd.id]; try{ a0.pause(); }catch(e){} delete recAudios[sd.id]; b.classList.remove('on');
+      } else {
+        var a=new Audio('assets/sounds/'+sd.file); a.loop=true; a.preload='auto'; a.volume=0;
+        a.play().then(function(){ diag('Ambience "'+sd.name+'" playing (SpritePilot · CC0)'); }).catch(function(err){ diag('Ambience failed to play: '+err.message); });
+        var target=masterVol, step=target/12, iv=setInterval(function(){ a.volume=Math.min(target,a.volume+step); if(a.volume>=target) clearInterval(iv); },40);
+        recAudios[sd.id]=a; b.classList.add('on');
+      }
+      var n=refreshSoundChip();
+      toast(n?T('正在混播 '+n+' 段环境音','Mixing '+n+' ambience sound'+(n>1?'s':'')):T('环境音已全部关闭','All ambience off'));
+    });
+    soundGrid.appendChild(b);
+  });
+  document.getElementById('vol').addEventListener('input',function(){ masterVol=parseFloat(this.value); if(master) master.gain.linearRampToValueAtTime(masterVol,ACtx.currentTime+0.2); Object.keys(recAudios).forEach(function(k){ recAudios[k].volume=masterVol; }); });
+
+  /* ---------- Narration toggle & language ---------- */
+  document.getElementById('chip-tts').addEventListener('click',function(){
+    if(!('speechSynthesis' in window)){ toast(T('此浏览器不支持朗读',"This browser doesn't support narration")); return; }
+    ttsOn=!ttsOn;
+    this.classList.toggle('on-orange',ttsOn);
+    document.getElementById('mm-tts').classList.toggle('on',ttsOn);
+    if(ttsOn){
+      loadVoices();
+      wakeAudio();
+      try{ window.speechSynthesis.resume(); }catch(e){}
+      toast(T('朗读已开 · 中英文语音自动切换','Narration on · voices switch automatically between Chinese and English'));
+      if(!playing) play(); else speakCurrent();
+    } else {
+      speakSeq++; try{ window.speechSynthesis.cancel(); }catch(e){}
+      if(playing) startFocus();
+      toast(T('朗读已关','Narration off'));
+    }
+    render();
+  });
+  document.getElementById('seg-lang').addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b) return;
+    this.querySelectorAll('button').forEach(function(x){ x.classList.remove('on'); });
+    b.classList.add('on'); langMode=b.dataset.lang;
+    loadVoices();
+    if(ttsOn&&playing) speakCurrent();
+  });
+
+  /* ---------- Fonts (a single chip) ---------- */
+  document.getElementById('seg-font').addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b) return;
+    this.querySelectorAll('button').forEach(function(x){ x.classList.remove('on'); });
+    b.classList.add('on');
+    viewReader.classList.remove('font-serif','font-kai','font-round');
+    if(b.dataset.font) viewReader.classList.add(b.dataset.font);
+    curFont=b.dataset.font;
+    document.getElementById('chip-font-label').textContent='Aa · '+fontName(curFont);
+    setTimeout(function(){ updateLineFocus(false); },40);
+  });
+  var sizeEl=document.getElementById('size');
+  sizeEl.addEventListener('input',function(){ var v=sizeEl.value; paras.forEach(function(p){ p.style.fontSize=v+'px'; }); lineTrack.style.fontSize=(parseInt(v,10)+4)+'px'; });
+
+  /* ---------- Landscape ---------- */
+  document.getElementById('btn-land').addEventListener('click',function(){
+    phone.classList.toggle('landscape');
+    this.classList.toggle('on',phone.classList.contains('landscape'));
+    toast(phone.classList.contains('landscape')?T('横屏','Landscape'):T('竖屏','Portrait'));
+    setTimeout(function(){ scrollToCurrent(); updateLineFocus(false); },380);
+  });
+
+  /* ---------- Minimal mode ---------- */
+  var miniMenu=document.getElementById('mini-menu');
+  var minimalStage=document.getElementById('minimal-stage');
+  function setMinimal(on){
+    phone.classList.toggle('minimal',on);
+    document.getElementById('btn-minimal-top').classList.toggle('on',on);
+    if(!on) miniMenu.classList.remove('open');
+    render(); setTimeout(function(){ scrollToCurrent(); updateLineFocus(false); },70);
+  }
+  document.getElementById('chip-minimal').addEventListener('click',function(){ setMinimal(true); toast(T('极简模式 · 一行文字——点文字可播放/暂停','Minimal mode · one line of text — tap the text to play/pause')); });
+  document.getElementById('btn-minimal-top').addEventListener('click',function(){ setMinimal(!phone.classList.contains('minimal')); });
+  /* ---------- Floating ball: draggable + edge snap on release + hide/recall ---------- */
+  var ball=document.getElementById('mini-ball'), ballTab=document.getElementById('ball-tab');
+  var ballPos=null, ballDrag=null;
+  function positionMenu(){
+    var pr=phone.getBoundingClientRect(), br=ball.getBoundingClientRect();
+    miniMenu.style.transform='none';
+    var mw=150, mh=250;
+    if(br.left-pr.left>pr.width/2){ miniMenu.style.left='auto'; miniMenu.style.right=(pr.right-br.right+br.width+8)+'px'; }
+    else { miniMenu.style.right='auto'; miniMenu.style.left=(br.right-pr.left+8)+'px'; }
+    var top=br.top-pr.top+br.height/2-mh/2;
+    top=Math.max(8,Math.min(top,pr.height-mh-8));
+    miniMenu.style.top=top+'px';
+  }
+  function toggleMenu(){ if(miniMenu.classList.contains('open')) miniMenu.classList.remove('open'); else { positionMenu(); miniMenu.classList.add('open'); } }
+  ball.addEventListener('pointerdown',function(e){
+    e.stopPropagation();
+    var br=ball.getBoundingClientRect(), pr=phone.getBoundingClientRect();
+    ballDrag={sx:e.clientX,sy:e.clientY,left:br.left-pr.left,top:br.top-pr.top,moved:false,pw:pr.width,ph:pr.height};
+    try{ ball.setPointerCapture(e.pointerId); }catch(err){}
+  });
+  ball.addEventListener('pointermove',function(e){
+    if(!ballDrag) return;
+    var dx=e.clientX-ballDrag.sx, dy=e.clientY-ballDrag.sy;
+    if(!ballDrag.moved&&Math.abs(dx)+Math.abs(dy)<7) return;
+    ballDrag.moved=true; miniMenu.classList.remove('open');
+    var nl=Math.max(4,Math.min(ballDrag.left+dx,ballDrag.pw-38));
+    var nt=Math.max(60,Math.min(ballDrag.top+dy,ballDrag.ph-90));
+    ball.style.left=nl+'px'; ball.style.top=nt+'px'; ball.style.right='auto'; ball.style.transform='none';
+    ballPos={left:nl,top:nt};
+  });
+  ball.addEventListener('pointerup',function(e){
+    if(!ballDrag) return;
+    var wasDrag=ballDrag.moved, pr=phone.getBoundingClientRect(), br=ball.getBoundingClientRect();
+    ballDrag=null;
+    if(wasDrag){
+      var nl=(br.left-pr.left+br.width/2<pr.width/2)?8:(pr.width-br.width-8);
+      ball.style.left=nl+'px'; ballPos={left:nl,top:br.top-pr.top};
+    } else toggleMenu();
+  });
+  ball.addEventListener('pointercancel',function(){ ballDrag=null; });
+  ball.addEventListener('click',function(e){ e.stopPropagation(); });
+  document.getElementById('mm-hide').addEventListener('click',function(){
+    miniMenu.classList.remove('open');
+    ball.style.display='none'; ballTab.classList.add('show');
+    toast(T('小球已隐藏 · 点右侧边缘小条唤回','Ball hidden · tap the edge tab on the right to bring it back'));
+  });
+  ballTab.addEventListener('click',function(e){
+    e.stopPropagation();
+    ball.style.display=''; ballTab.classList.remove('show');
+    if(ballPos){ ball.style.left=ballPos.left+'px'; ball.style.top=ballPos.top+'px'; ball.style.right='auto'; ball.style.transform='none'; }
+  });
+  minimalStage.addEventListener('click',function(){
+    if(miniMenu.classList.contains('open')){ miniMenu.classList.remove('open'); return; }
+    playing?pause():play();
+  });
+  document.getElementById('mm-play').addEventListener('click',function(){ playing?pause():play(); });
+  document.getElementById('mm-tts').addEventListener('click',function(){ document.getElementById('chip-tts').click(); });
+  document.getElementById('mm-sound').addEventListener('click',function(){ setMinimal(false); show('reader'); panels.sound.classList.add('open'); });
+  document.getElementById('mm-exit').addEventListener('click',function(){ setMinimal(false); });
+
+  /* ---------- Review nodes: rename / soft-delete (restorable) + JSON export/import across devices ---------- */
+  var nodeSeq=0, nodeState={};
+  function nodeEls(){ return Array.prototype.slice.call(curBox.querySelectorAll('[data-node]')); }
+  function buildNodes(){
+    var rail=document.getElementById('node-rail'); rail.innerHTML='';
+    nodeEls().forEach(function(el){
+      if(!el.dataset.nodeId) el.dataset.nodeId='n'+(++nodeSeq);
+      if(!nodeState[el.dataset.nodeId]) nodeState[el.dataset.nodeId]={name:el.dataset.node,deleted:false};
+      var st=nodeState[el.dataset.nodeId];
+      if(st.deleted) return;
+      var isChart=el.classList.contains('chart-block');
+      var b=document.createElement('button'); b.className='node-dot'; b.type='button';
+      b.innerHTML='<span class="ic">'+(isChart?ICONS.chart:ICONS.dot)+'</span>';
+      b.setAttribute('aria-label',st.name);
+      var lab=document.createElement('span'); lab.className='nl'; lab.textContent=st.name; b.appendChild(lab);
+      b.addEventListener('click',function(){
+        var pi=paras.indexOf(el);
+        if(pi>=0){ idx=pi; curUnit=0; render(); }
+        var target=el.offsetTop - scrollEl.clientHeight*0.25;
+        scrollEl.scrollTo({top:Math.max(0,target),behavior:'smooth'});
+        toast(T('已跳到节点：','Jumped to node: ')+nodeState[el.dataset.nodeId].name);
+      });
+      rail.appendChild(b);
+    });
+    renderNodePanel();
+  }
+  function renderNodePanel(){
+    var list=document.getElementById('node-list'); if(!list) return;
+    list.innerHTML='';
+    var els=nodeEls();
+    if(!els.length){ list.innerHTML='<p class="hint">'+T('本章暂无复习节点——导入带图表的文档时会自动生成。','This chapter has no review nodes yet — importing a document with charts creates them automatically.')+'</p>'; return; }
+    els.forEach(function(el){
+      var st=nodeState[el.dataset.nodeId]; if(!st) return;
+      var row=document.createElement('div'); row.className='node-row'+(st.deleted?' del':'');
+      if(st.deleted){
+        var nm=document.createElement('span'); nm.className='node-nm'; nm.textContent=st.name+T('（已删除）',' (deleted)'); row.appendChild(nm);
+        var rs=document.createElement('button'); rs.type='button'; rs.className='trial-btn'; rs.textContent=T('恢复','Restore');
+        rs.addEventListener('click',function(){ st.deleted=false; buildNodes(); toast(T('节点已恢复','Node restored')); });
+        row.appendChild(rs);
+      } else {
+        var inp=document.createElement('input'); inp.type='text'; inp.value=st.name; inp.className='node-inp'; inp.setAttribute('aria-label','Node name');
+        inp.addEventListener('change',function(){ var v=inp.value.trim(); if(v){ st.name=v; buildNodes(); toast(T('节点已改名并保存','Node renamed and saved')); } else inp.value=st.name; });
+        row.appendChild(inp);
+        var del=document.createElement('button'); del.type='button'; del.className='trial-btn'; del.textContent=T('删除','Delete');
+        del.addEventListener('click',function(){ st.deleted=true; buildNodes(); toast(T('节点已删除——可在节点面板恢复','Node deleted — restore it from the Nodes panel')); });
+        row.appendChild(del);
+      }
+      list.appendChild(row);
+    });
+  }
+  document.getElementById('btn-node-export').addEventListener('click',function(){
+    var data={app:'FlowReader',kind:'review-nodes',version:1,exportedAt:new Date().toISOString(),nodes:nodeEls().map(function(el){ var st=nodeState[el.dataset.nodeId]; return {id:el.dataset.nodeId,original:el.dataset.node,name:st?st.name:el.dataset.node,deleted:st?!!st.deleted:false}; })};
+    var blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+    var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='flowreader-nodes.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); },2000);
+    toast(T('节点已导出为 JSON——在另一台设备导入即可恢复','Nodes exported as JSON — import on another device to restore'));
+  });
+  document.getElementById('btn-node-import').addEventListener('click',function(){ document.getElementById('node-file').click(); });
+  document.getElementById('node-file').addEventListener('change',function(){
+    var f=this.files[0]; this.value=''; if(!f) return;
+    var r=new FileReader();
+    r.onload=function(){
+      try{
+        var data=JSON.parse(String(r.result));
+        if(!data||!Array.isArray(data.nodes)) throw new Error('bad format');
+        var els=nodeEls(), applied=0;
+        data.nodes.forEach(function(n){
+          els.forEach(function(el){
+            if(el.dataset.node===n.original||el.dataset.nodeId===n.id){
+              var st=nodeState[el.dataset.nodeId];
+              if(st){ if(n.name) st.name=n.name; st.deleted=!!n.deleted; applied++; }
+            }
+          });
+        });
+        buildNodes();
+        toast(applied?T('已导入 '+applied+' 个节点——改名与删除已同步','Imported '+applied+' nodes — renames and deletions synced'):T('该文件中没有匹配的节点','No matching nodes in that file'));
+      }catch(e){ toast(T('导入失败：不是有效的节点 JSON 文件','Import failed: not a valid node JSON file')); }
+    };
+    r.readAsText(f);
+  });
+
+  /* ---------- Sleep timer: stops narration/flow, ambience fades out ---------- */
+  var sleepMode='off', sleepEnd=0, sleepTick=null;
+  var sleepStatus=document.getElementById('sleep-status');
+  var sleepChipLabel=document.getElementById('chip-sleep-label');
+  function sleepUI(){
+    var chip=document.getElementById('chip-sleep');
+    var util=document.getElementById('util-sleep'), utilLbl=document.getElementById('util-sleep-label');
+    if(sleepMode==='off'){
+      chip.classList.remove('on-orange'); sleepChipLabel.textContent=T('定时','Timer');
+      if(util){ util.classList.remove('hot'); } if(utilLbl) utilLbl.textContent=T('定时','Timer');
+      if(sleepStatus) sleepStatus.textContent=T('定时未开 · 到时朗读、流动与环境音都会停','Timer off · narration, flow and ambience stop when it fires');
+    } else if(sleepMode==='chapter'){
+      chip.classList.add('on-orange'); sleepChipLabel.textContent=T('定时 · 本章结束','Timer · chapter end');
+      if(util){ util.classList.add('hot'); } if(utilLbl) utilLbl.textContent=T('本章结束','Chapter end');
+      if(sleepStatus) sleepStatus.textContent=T('已设定：本章结束时自动停止','Set: stops automatically at the end of this chapter');
+    } else {
+      chip.classList.add('on-orange');
+      var left=Math.max(0,Math.ceil((sleepEnd-Date.now())/60000));
+      sleepChipLabel.textContent=T('定时 · 还剩 '+left+' 分钟','Timer · '+left+' min left');
+      if(util){ util.classList.add('hot'); } if(utilLbl) utilLbl.textContent=left+T(' 分钟',' min');
+      if(sleepStatus) sleepStatus.textContent=T('已设定：'+sleepMode+' 分钟后自动停止 · 还剩 '+left+' 分钟——随时可改可取消','Set: stops automatically in '+sleepMode+' minutes · '+left+' min left — change or cancel anytime');
+    }
+    document.querySelectorAll('#seg-sleep button').forEach(function(b){ b.classList.toggle('on',b.dataset.sleep===String(sleepMode)); });
+  }
+  function fadeAmbience(){
+    var keys=Object.keys(recAudios);
+    document.querySelectorAll('.sound-tile.on').forEach(function(t){ t.classList.remove('on'); });
+    keys.forEach(function(k){
+      var a=recAudios[k]; delete recAudios[k];
+      var v=(typeof a.volume==='number')?a.volume:masterVol, i=0;
+      var iv=setInterval(function(){
+        i++; try{ a.volume=Math.max(0,v*(1-i/15)); }catch(e){}
+        if(i>=15){ clearInterval(iv); try{ a.pause(); }catch(e){} }
+      },100);
+    });
+    refreshSoundChip();
+  }
+  function sleepFinish(msg){
+    if(sleepTick){ clearInterval(sleepTick); sleepTick=null; }
+    sleepMode='off'; sleepUI();
+    fadeAmbience();
+    toast(msg);
+  }
+  function setSleep(mode){
+    sleepMode=mode;
+    if(sleepTick){ clearInterval(sleepTick); sleepTick=null; }
+    if(mode==='off'){ sleepUI(); return; }
+    if(mode==='chapter'){ sleepUI(); toast(T('睡眠定时：本章结束时停止','Sleep timer: stops at the end of this chapter')); return; }
+    var mins=parseInt(mode,10);
+    sleepEnd=Date.now()+mins*60000;
+    sleepTick=setInterval(function(){
+      if(Date.now()>=sleepEnd){
+        clearInterval(sleepTick); sleepTick=null;
+        pause();
+        sleepFinish(T('睡眠定时到时 · 全部已停止，明天见','Sleep timer fired · everything stopped. See you tomorrow'));
+        return;
+      }
+      sleepUI();
+    },1000);
+    sleepUI();
+    toast(T('睡眠定时：'+mins+' 分钟后停止','Sleep timer: stops in '+mins+' minutes'));
+  }
+  document.getElementById('seg-sleep').addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b) return;
+    setSleep(b.dataset.sleep);
+  });
+
+  /* ---------- Lock-screen controls (MediaSession): lock screen / headphone remotes stay in sync ---------- */
+  function setupMediaSession(){
+    if(!('mediaSession' in navigator)) return;
+    try{
+      navigator.mediaSession.metadata=new MediaMetadata({title:titleEl.textContent,artist:'2027 Postgraduate Politics — Core Memorization Notes · ed. Xu Tao',album:'FlowReader flowing reading'});
+      navigator.mediaSession.setActionHandler('play',function(){ play(); });
+      navigator.mediaSession.setActionHandler('pause',function(){ pause(); });
+      navigator.mediaSession.setActionHandler('previoustrack',function(){
+        if(idx>0){ idx--; curUnit=0; render(); scrollToCurrent(); if(playing){ if(ttsOn) speakCurrent(); startFocus(); } }
+      });
+      navigator.mediaSession.setActionHandler('nexttrack',function(){
+        if(idx<paras.length-1){ idx++; curUnit=0; render(); scrollToCurrent(); if(playing){ if(ttsOn) speakCurrent(); startFocus(); } }
+      });
+    }catch(e){}
+  }
+  setupMediaSession();
+
+  /* ---------- Night eye-care mode: warm paper + optional 22:00–07:00 auto-switch ---------- */
+  var nightManual=null, nightAuto=false;
+  var nightAutoBtn=document.getElementById('btn-night-auto');
+  function nightOn(){
+    if(nightManual!==null) return nightManual;
+    if(nightAuto){ var h=new Date().getHours(); return h>=22||h<7; }
+    return false;
+  }
+  function applyNight(){
+    phone.classList.toggle('night',nightOn());
+    var un=document.getElementById('util-night'); if(un) un.classList.toggle('on',nightOn());
+    document.querySelectorAll('#seg-night button').forEach(function(b){ b.classList.toggle('on',(b.dataset.night==='on')===nightOn()); });
+    if(nightAutoBtn) nightAutoBtn.textContent=T('22:00–07:00 自动切换：','Auto-switch 22:00–07:00: ')+(nightAuto?T('开','On'):T('关','Off'));
+    setTimeout(function(){ updateLineFocus(false); },60);
+  }
+  document.getElementById('seg-night').addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b) return;
+    nightManual=b.dataset.night==='on';
+    applyNight();
+    toast(nightManual?T('夜间护眼已开 · 暖纸色背景','Night eye-care on · warm paper background'):T('已切回白天模式','Back to day mode'));
+  });
+  if(nightAutoBtn) nightAutoBtn.addEventListener('click',function(){
+    nightAuto=!nightAuto;
+    if(nightAuto) nightManual=null;
+    applyNight();
+    toast(nightAuto?T('自动切换已开：22:00–07:00 进入夜间模式','Auto-switch on: night mode runs 22:00–07:00'):T('自动切换已关','Auto-switch off'));
+  });
+  setInterval(function(){ if(nightAuto&&nightManual===null) applyNight(); },60000);
+  applyNight();
+
+  /* ---------- Home shortcuts ---------- */
+  document.getElementById('btn-goto-sound').addEventListener('click',function(){ show('reader'); panels.sound.classList.add('open'); render(); });
+  document.getElementById('btn-goto-tts').addEventListener('click',function(){ show('reader'); panels.voice.classList.add('open'); render(); });
+  document.getElementById('btn-goto-minimal').addEventListener('click',function(){ show('reader'); setMinimal(true); });
+
+  /* ---------- Import: auto chapter split + chart nodes (TXT / MD / DOCX, whole book) ---------- */
+  var fileInput=document.getElementById('file-input');
+  function openImport(){ fileInput.click(); }
+  document.getElementById('btn-import').addEventListener('click',openImport);
+  document.getElementById('tab-import').addEventListener('click',openImport);
+  var headRe=/^(Chapter\s+\d+|Part\s+\d+|Section\s+\d+|#{1,3}\s|第[一二三四五六七八九十百千零\d]+章|导论|绪论)/;
+  function isTableLine(t){ return t.indexOf('|')>=0||/^(Figure|Table|Chart)\s*\d/i.test(t); }
+  function escHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+  /* Split plain text into chapters. Returns {chapters:[{title,paras:[],nodes}], totalParas, totalChars}. */
+  function parseChapters(text,defaultTitle){
+    var lines=String(text).split(/\r?\n/).map(function(s){ return s.trim(); }).filter(Boolean).filter(function(s){ return s.indexOf('书页')<0; });
+    var chapters=[{title:defaultTitle,paras:[],nodes:0}];
+    lines.forEach(function(line){
+      if(headRe.test(line)&&line.length<=40){ chapters.push({title:line.replace(/^#{1,3}\s/,''),paras:[],nodes:0}); }
+      else {
+        var ch=chapters[chapters.length-1];
+        var prev=ch.paras[ch.paras.length-1];
+        if(isTableLine(line)&&!(prev&&isTableLine(prev))) ch.nodes++;
+        ch.paras.push(line);
+      }
+    });
+    chapters=chapters.filter(function(c){ return c.paras.length; });
+    var totalParas=0,totalChars=0;
+    chapters.forEach(function(c){ totalParas+=c.paras.length; c.paras.forEach(function(p){ totalChars+=p.length; }); });
+    return {chapters:chapters,totalParas:totalParas,totalChars:totalChars};
+  }
+  /* Wire the controls inside a dynamically built end-card. */
+  function wireEcNext(btn){
+    btn.addEventListener('click',function(){
+      var act=btn.dataset.action;
+      if(act==='next'){ stopCountdown(); setChapter(curChapter+1); play(); }
+      else if(act==='reread'){ stopCountdown(); idx=0; curUnit=0; render(); scrollEl.scrollTo({top:0,behavior:'smooth'}); toast(T('从本章开头重读','Re-reading from the start of this chapter')); }
+      else if(act==='home'){ pause(); show('home'); updateHero(); }
+    });
+  }
+  function wireAutoToggle(btn){
+    btn.addEventListener('click',function(){
+      autoNext=!autoNext;
+      document.querySelectorAll('[data-auto-toggle]').forEach(function(x){ x.textContent=autoNext?T('开','On'):T('关','Off'); x.classList.toggle('on',autoNext); });
+      toast(autoNext?T('自动连播已开 · 每章结束后 3 秒进入下一章','Auto-play on · the next chapter starts 3s after each chapter ends'):T('自动连播已关','Auto-play off'));
+    });
+  }
+  function wireCancelAuto(btn){
+    btn.addEventListener('click',function(){ stopCountdown(); toast(T('已取消自动连播','Auto-advance cancelled')); });
+  }
+  function wireChapterBtn(btn){
+    btn.addEventListener('click',function(){
+      show('reader');
+      setChapter(parseInt(btn.dataset.chapter,10),{silent:true});
+      if(btn.dataset.note) toast(LANG==='en'?(btn.dataset.noteEn||btn.dataset.note):btn.dataset.note);
+    });
+  }
+  /* Build one .ch-content container for an imported chapter. */
+  function buildChapterBox(ch,i,total,book){
+    var box=document.createElement('div');
+    box.className='ch-content'; box.id='ch-'+i;
+    if(i>0) box.hidden=true;
+    var isLast=i===total-1;
+    var label=document.createElement('div'); label.className='chapter-label'; label.setAttribute('data-i18n','rd.label'); label.textContent=T('背诵部分 · 马克思主义基本原理','Memorisation · Marxist Philosophy'); box.appendChild(label);
+    var h2=document.createElement('h2'); h2.textContent=ch.title; box.appendChild(h2);
+    var sub=document.createElement('div'); sub.className='sub'; sub.setAttribute('data-i18n','rd.sub'); sub.textContent=T('点任意段落——或任意一个词——从那里开始 · 聚焦块会随朗读在词间滑动','Tap any paragraph — or any word — to start there · the focus block slides word by word as it reads'); box.appendChild(sub);
+    var nodeCount=0;
+    var group=[];
+    function flushGroup(){
+      if(!group.length) return;
+      nodeCount++;
+      var d=document.createElement('div'); d.className='chart-block'; d.dataset.node='Chart node '+nodeCount+' · '+ch.title;
+      d.innerHTML='<span class="cb-tag"><span class="ic">'+ICONS.chart+'</span>Chart node</span><div style="font-size:13px;line-height:1.7;white-space:pre-wrap"></div>';
+      d.querySelector('div').textContent=group.join('\n');
+      box.appendChild(d);
+      group=[];
+    }
+    ch.paras.forEach(function(t){
+      if(isTableLine(t)){ group.push(t); }
+      else {
+        flushGroup();
+        var p=document.createElement('p'); p.className='para'; p.textContent=t; p.style.fontSize=sizeEl.value+'px';
+        box.appendChild(p);
+      }
+    });
+    flushGroup();
+    var ec=document.createElement('div'); ec.className='end-card';
+    if(isLast){
+      ec.innerHTML='<h3>'+escHtml(T('全书读完啦','Book finished'))+'</h3><p>'+escHtml(T('整本书已读完 · 从这里继续','The whole book is finished · continue from here'))+'</p>'+
+        '<button class="ec-next" type="button" data-action="reread">'+escHtml(T('重读本章','Re-read this chapter'))+'</button>'+
+        '<button class="ec-next ghost" type="button" data-action="home" style="margin-top:8px">'+escHtml(T('回到目录','Back to contents'))+'</button>'+
+        '<div class="ec-row"><span>'+escHtml(T('章末自动连播','Auto-play at chapter end'))+'</span><button class="ec-toggle" type="button" data-auto-toggle>'+escHtml(autoNext?T('开','On'):T('关','Off'))+'</button></div>'+
+        '<div class="ec-count" hidden><span data-count-text>3 秒后进入下一章</span> · <button type="button" data-cancel-auto>'+escHtml(T('取消','Cancel'))+'</button></div>';
+    } else {
+      var nx=book.chapters[i+1];
+      ec.innerHTML='<h3 data-i18n="ec.done">'+escHtml(T('本章读完啦','Chapter done'))+'</h3><p>'+escHtml(T('下一章：','Next chapter: ')+nx.title+' · '+nx.paras.length+' '+T('段','paras'))+'</p>'+
+        '<button class="ec-next" type="button" data-action="next" data-i18n="ec.nextbtn">'+escHtml(T('下一章','Next chapter'))+'</button>'+
+        '<div class="ec-row"><span data-i18n="ec.auto">'+escHtml(T('章末自动连播','Auto-play at chapter end'))+'</span><button class="ec-toggle" type="button" data-auto-toggle>'+escHtml(autoNext?T('开','On'):T('关','Off'))+'</button></div>'+
+        '<div class="ec-count" hidden><span data-count-text>3 秒后进入下一章</span> · <button type="button" data-cancel-auto data-i18n="ec.cancel">'+escHtml(T('取消','Cancel'))+'</button></div>';
+    }
+    box.appendChild(ec);
+    var note=document.createElement('div'); note.className='end-note';
+    note.textContent=T('—— 全书 '+book.totalParas+' 段 · '+total+' 章 ——','—— '+book.totalParas+' paras · '+total+' chapters in total ——');
+    box.appendChild(note);
+    Array.prototype.slice.call(ec.querySelectorAll('.ec-next')).forEach(wireEcNext);
+    Array.prototype.slice.call(ec.querySelectorAll('[data-auto-toggle]')).forEach(wireAutoToggle);
+    Array.prototype.slice.call(ec.querySelectorAll('[data-cancel-auto]')).forEach(wireCancelAuto);
+    return box;
+  }
+  /* Rebuild the home chapter list from CHAPTERS. */
+  function renderChapterList(book){
+    var list=document.getElementById('chapter-list'); if(!list) return;
+    list.innerHTML='';
+    CHAPTERS.forEach(function(c,i){
+      var b=document.createElement('button'); b.className='chapter'; b.dataset.chapter=i;
+      var num=document.createElement('span'); num.className='ch-num'; num.textContent=(i+1<10?'0':'')+(i+1); b.appendChild(num);
+      var ct=document.createElement('span'); ct.className='ct';
+      var t=document.createElement('b'); t.textContent=c.zh; ct.appendChild(t);
+      var s=document.createElement('span'); s.textContent=T('第 '+(i+1)+' 章 · '+book.chapters[i].paras.length+' 段','Chapter '+(i+1)+' · '+book.chapters[i].paras.length+' paras'); ct.appendChild(s);
+      b.appendChild(ct);
+      if(book.chapters[i].nodes>0){
+        var nd=document.createElement('span'); nd.className='nodes';
+        nd.innerHTML='<span class="ic">'+ICONS.chart+'</span>';
+        var ns=document.createElement('span'); ns.textContent=T(book.chapters[i].nodes+' 个节点',book.chapters[i].nodes+' nodes'); nd.appendChild(ns);
+        b.appendChild(nd);
+      }
+      wireChapterBtn(b);
+      list.appendChild(b);
+    });
+    if(I18N['home.chapters.s']){
+      I18N['home.chapters.s'].zh='导入时自动切分 · 共 '+CHAPTERS.length+' 章';
+      I18N['home.chapters.s'].en='Auto-split on import · '+CHAPTERS.length+' chapters';
+    }
+  }
+  /* Update the home hero to the imported book. */
+  function updateHeroBook(book){
+    var h3=document.querySelector('.hero h3');
+    if(h3) h3.textContent=book.title;
+    var meta=document.getElementById('hero-meta');
+    if(meta) meta.textContent=T('尚未开始 · 0 / '+book.totalParas+' 段','Not started · 0 / '+book.totalParas+' paras');
+    var bar=document.getElementById('hero-bar'); if(bar) bar.style.width='2%';
+    var chars=document.querySelector('[data-i18n="hero.chars"]');
+    if(chars){
+      var w=book.totalChars>=10000?(book.totalChars/10000).toFixed(1)+' 万字':Math.round(book.totalChars/1000)+' 千字';
+      if(I18N['hero.chars']){ I18N['hero.chars'].zh='约 '+w; I18N['hero.chars'].en='About '+Math.round(book.totalChars/1000)+'k chars'; }
+      chars.textContent=T('约 '+w,'About '+Math.round(book.totalChars/1000)+'k chars');
+    }
+    var lbl=document.getElementById('btn-start-label'); if(lbl) lbl.textContent=T('开始流动阅读','Start flow reading');
+  }
+  var IMPORT_KEY='flowreader-imported-book';
+  function saveImportedBook(book){
+    try{ localStorage.setItem(IMPORT_KEY,JSON.stringify(book)); }catch(e){ /* storage full or unavailable: keep the book in memory only */ }
+  }
+  /* Load a whole book (parsed chapters) into the reader. Replaces CHAPTERS and all chapter containers. */
+  function loadBook(book,opts){
+    opts=opts||{};
+    pause(); stopCountdown();
+    history=[]; bookmarks=[]; renderHistory(); renderBookmarks();
+    nodeSeq=0; nodeState={};
+    CHAPTERS.length=0;
+    book.chapters.forEach(function(c){
+      CHAPTERS.push({zh:c.title,en:c.title,shortZh:c.title,shortEn:c.title});
+    });
+    var body=document.getElementById('reader-body');
+    Array.prototype.slice.call(body.querySelectorAll('.ch-content')).forEach(function(c){ c.remove(); });
+    book.chapters.forEach(function(c,i){
+      body.appendChild(buildChapterBox(c,i,book.chapters.length,book));
+    });
+    containers=Array.prototype.slice.call(document.querySelectorAll('.ch-content'));
+    renderChapterList(book);
+    updateHeroBook(book);
+    if(!opts.restore) saveImportedBook(book);
+    setChapter(0,{silent:true});
+    if(opts.showReader){
+      show('reader');
+      toast(T('已导入《'+book.title+'》· 共 '+book.chapters.length+' 章 '+book.totalParas+' 段 · 生成 '+book.chapters.reduce(function(a,c){return a+c.nodes;},0)+' 个图表复习节点','Imported '+book.title+' · '+book.chapters.length+' chapters, '+book.totalParas+' paras · '+book.chapters.reduce(function(a,c){return a+c.nodes;},0)+' chart review nodes created'));
+    }
+  }
+  function restoreImportedBook(){
+    var raw=null;
+    try{ raw=localStorage.getItem(IMPORT_KEY); }catch(e){ return false; }
+    if(!raw) return false;
+    try{
+      var book=JSON.parse(raw);
+      if(!book||!Array.isArray(book.chapters)||!book.chapters.length) return false;
+      if(!book.chapters.every(function(c){ return c.title&&Array.isArray(c.paras); })) return false;
+      loadBook(book,{restore:true});
+      return true;
+    }catch(e){ return false; }
+  }
+  fileInput.addEventListener('change',function(){
+    var f=fileInput.files[0]; if(!f) return;
+    var base=f.name.replace(/\.(txt|md|docx)$/i,'');
+    function done(text){
+      var parsed=parseChapters(text,base);
+      if(!parsed.chapters.length){ toast(T('该文件里没有文本','No text found in that file')); return; }
+      loadBook({title:base,chapters:parsed.chapters,totalParas:parsed.totalParas,totalChars:parsed.totalChars},{showReader:true});
+    }
+    if(/\.(txt|md)$/i.test(f.name)){
+      var r=new FileReader();
+      r.onload=function(){ done(String(r.result)); };
+      r.readAsText(f);
+    } else if(/\.docx$/i.test(f.name)){
+      if(!window.mammoth||!window.mammoth.extractRawText){ toast(T('DOCX 解析组件未加载，请刷新后重试','The DOCX parser did not load — please refresh and try again')); fileInput.value=''; return; }
+      var r2=new FileReader();
+      r2.onload=function(){
+        window.mammoth.extractRawText({arrayBuffer:r2.result}).then(function(res){
+          done(res.value||'');
+        }).catch(function(){
+          toast(T('导入失败：DOCX 文件无法解析（可能已损坏）','Import failed: this DOCX file could not be parsed (it may be damaged)'));
+        });
+      };
+      r2.readAsArrayBuffer(f);
+    } else {
+      toast(T('只支持 TXT / MD / DOCX 文件','Only TXT / MD / DOCX files are supported'));
+    }
+    fileInput.value='';
+  });
+
+  /* ---------- Lively sliders: fill/bubble follow ---------- */
+  document.querySelectorAll('[data-slider]').forEach(function(wrap){
+    var input=wrap.querySelector('input[type=range]'); var bubble=wrap.querySelector('.bubble');
+    function fmt(v){
+      if(input.id==='speed') return parseFloat(v).toFixed(1)+'×';
+      if(input.id==='vol') return Math.round(parseFloat(v)*100)+'%';
+      if(input.id==='size') return v+'px';
+      return v;
+    }
+    function paint(){
+      var min=parseFloat(input.min), max=parseFloat(input.max), v=parseFloat(input.value);
+      var pct=max>min?((v-min)/(max-min)*100):0;
+      wrap.style.setProperty('--fill',pct+'%'); wrap.style.setProperty('--bl',pct+'%');
+      if(bubble) bubble.textContent=fmt(v);
+    }
+    var hideT=null;
+    function show(){ if(hideT) clearTimeout(hideT); wrap.classList.add('show-b'); }
+    function hide(){ hideT=setTimeout(function(){ wrap.classList.remove('show-b'); },150); }
+    input.addEventListener('input',paint);
+    input.addEventListener('pointerdown',function(){ wrap.classList.add('drag'); show(); });
+    input.addEventListener('pointerup',function(){ wrap.classList.remove('drag'); hide(); });
+    input.addEventListener('pointercancel',function(){ wrap.classList.remove('drag'); hide(); });
+    input.addEventListener('focus',show); input.addEventListener('blur',hide);
+    paint();
+  });
+
+  /* ---------- Splash: PIXEL-BLOCK wooden window — the casements creak open FIRST (real recording), then the kitten meows (real recording) ---------- */
+  function pxRects(rows,pal){
+    var out='';
+    for(var y=0;y<rows.length;y++){
+      var row=rows[y],x=0;
+      while(x<row.length){
+        var c=row.charAt(x),x2=x+1;
+        while(x2<row.length&&row.charAt(x2)===c) x2++;
+        if(pal[c]) out+='<rect x="'+x+'" y="'+y+'" width="'+(x2-x)+'" height="1" fill="'+pal[c]+'"/>';
+        x=x2;
+      }
+    }
+    return out;
+  }
+  function pxSVG(w,h,rows,pal){
+    return '<svg viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none" shape-rendering="crispEdges" aria-hidden="true">'+pxRects(rows,pal)+'</svg>';
+  }
+  function buildPixelWindow(root){
+    function rep(c,n){ var t=''; while(n-->0) t+=c; return t; }
+    var PAL={K:'#6B4423',M:'#9C6B34',L:'#C08A48',A:'#A5DFF7',a:'#CDEFFB',S:'#FFC93C',W:'#FFFFFF',G:'#8CCB68',g:'#66B44A',D:'#4E9A3D',T:'#7A4E21',F:'#FF9FB6',P:'#FFD1DC'};
+    /* The view through the window, painted in big pixel blocks (30 x 34) */
+    var SCENE=[
+      'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      'AAAAAAAAAAAAAAAAAAAAASSSSAAAAA',
+      'AAAAAAAAAAAAAAAAAAAAASSSSAAAAA',
+      'AAWWWWAAAAAAAAAAAAAAASSSSAAAAA',
+      'AWWWWWWAAAAAAAAAAAAASSSSAAAAAA',
+      'AAWWWWAAAAAAAAWWWWWAAAAAAAAAAA',
+      'AAAAAAAAAAAAAAAWWWWWAAAAAAAAAA',
+      'AAAAAAAAAAAAAAAAAAAAAAAAWWWWAA',
+      'AAAAAAAAAAAAAAAAAAAAAAAAAWWWAA',
+      'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'aaaaaaaaWWWWaaaaaaaaaaaaaaaaaa',
+      'aaaaaaaaaWWWaaaaaaaaaaaaaaaaaa',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'aaaDDDaaaaaaaaaaaaaaaaaaaaaaaa',
+      'aaDDDDDaaaaaaaaaaaaaaaaaaaaaaa',
+      'GaDDDDDaaaaaaaaaaaaaaaaaaaaaaa',
+      'GGGATaaaaaaaaaaaaaaaaaaaaaaaga',
+      'GGGGTaaaaaaaaaaaaaaaaaaaagggaa',
+      'GGGGGGGaaaaaaaaaaaaaaaagggggaa',
+      'GGGGGGGGGaaaaaaaaaaaagggggggaa',
+      'GGGGGGGGGGGaaaaaaaagggggggggaa',
+      'GGGGGGGGGGGGGaaaaaggggggggggaa',
+      'GGGGGGGGGGGGGGGaaaggggggggggaa',
+      'GGGGGGGGGGGGGGGGGggggggggggggg',
+      'GGGGGGGGGGFGGGGGGGGGgggggPgggg',
+      'GGGGGGGGGGGGggggggggDDDDgggggg',
+      'GGGGGGGGGGgggggggggggggggggggg'
+    ];
+    var rows=[rep('K',36),'K'+rep('M',34)+'K','KM'+rep('L',32)+'MK'];
+    SCENE.forEach(function(r){ rows.push('KML'+r+'LMK'); });
+    rows.push('KM'+rep('L',32)+'MK','K'+rep('M',34)+'K',rep('K',36));
+    var sceneEl=root.querySelector('#px-scene'); if(sceneEl) sceneEl.innerHTML=pxSVG(36,40,rows,PAL);
+    /* Casement panels: chunky wood frame + lattice mullions + glass, all pixel blocks (18 x 34 each) */
+    var PPAL={K:'#6B4423',M:'#9C6B34',g:'#BFE9F7',w:'#F2FCFF',d:'#93D3EE',B:'#D9A83E',o:'#FFE066'};
+    function panelRows(isRight){
+      var W=18,H=34,out=[];
+      for(var y=0;y<H;y++){
+        var r='';
+        for(var x=0;x<W;x++){
+          var c;
+          if(x===0||x===W-1||y===0||y===H-1) c='K';
+          else if(x===1||x===W-2||y===1||y===H-2||x===8||x===9||y===11||y===12||y===22||y===23) c='M';
+          else if(y%11===10) c='d';
+          else if((x+y)%8===0) c='w';
+          else c='g';
+          r+=c;
+        }
+        out.push(r);
+      }
+      function setC(rr,xx,ch){ out[rr]=out[rr].substring(0,xx)+ch+out[rr].substring(xx+1); }
+      var kx=isRight?1:15;
+      setC(16,kx,'o'); setC(16,kx+1,'B'); setC(17,kx,'B'); setC(17,kx+1,'B');
+      return out;
+    }
+    var pl=root.querySelector('#px-panel-l'), pr2=root.querySelector('#px-panel-r');
+    if(pl) pl.innerHTML=pxSVG(18,34,panelRows(false),PPAL);
+    if(pr2) pr2.innerHTML=pxSVG(18,34,panelRows(true),PPAL);
+  }
+  var splashAudio={
+    /* Real CC0 recordings only, never synthesised: "wooden door creak8" by Alpaca_Audio (Freesound), trimmed to 0.17–0.97s; "tiny meow" (Freesound, CC0) */
+    creak:(function(){ var a=new Audio('assets/sounds/window-creak.mp3'); a.preload='auto'; a.volume=0.9; return a; })(),
+    meow:(function(){ var a=new Audio('assets/sounds/kitten-meow.mp3'); a.preload='auto'; a.volume=1; return a; })()
+  };
+  var splashPlayed={creak:false,meow:false};
+  function splashPlay(kind){
+    if(splashPlayed[kind]) return; splashPlayed[kind]=true;
+    var a=splashAudio[kind]; if(!a) return;
+    try{ a.currentTime=0; var pr=a.play(); if(pr&&pr.catch) pr.catch(function(){ splashPlayed[kind]=false; }); }catch(e){ splashPlayed[kind]=false; }
+  }
+  (function(){
+    var sp=document.getElementById('splash'); if(!sp) return;
+    buildPixelWindow(sp);
+    var template=sp.cloneNode(true);
+    function bindSplash(el){
+      var gone=false, timers=[];
+      var hint=el.querySelector('.splash-hint'); if(hint) hint.textContent=T('轻点任意处跳过','Tap anywhere to skip');
+      function later(fn,ms){ timers.push(setTimeout(fn,ms)); }
+      function kill(){ if(gone) return; gone=true; timers.forEach(clearTimeout); if(el.parentNode) el.parentNode.removeChild(el); }
+      /* Order: the window opens first — the creak sounds at 0.17s as the casements start to swing — and only once the window is open does the kitten meow (0.95s). Autoplay may be blocked before any tap; a blocked attempt simply re-arms, so a tap (or the replay button) still gets both sounds, in order. */
+      later(function(){ splashPlay('creak'); },170);
+      later(function(){ splashPlay('meow'); },950);
+      el.addEventListener('click',function(){ splashPlay('creak'); splashPlay('meow'); el.classList.add('skip'); later(kill,180); });
+      later(kill,1680);
+    }
+    bindSplash(sp);
+    /* Replay button on Home: the tap is a user gesture, so the browser allows sound — the full opening replays with the creak first and the meow after the window opens. */
+    var replayBtn=document.getElementById('btn-replay');
+    if(replayBtn) replayBtn.addEventListener('click',function(){
+      var old=document.getElementById('splash'); if(old&&old.parentNode) old.parentNode.removeChild(old);
+      splashPlayed.creak=false; splashPlayed.meow=false;
+      var fresh=template.cloneNode(true);
+      phone.insertBefore(fresh,phone.firstChild);
+      bindSplash(fresh);
+      splashPlay('creak');
+    });
+  })();
+
+  /* ---------- Init ---------- */
+  paras.forEach(splitPara);
+  buildLine(); buildNodes(); renderBookmarks(); render();
+  restoreImportedBook();
+})();
+</script>
+</body>
+</html>
