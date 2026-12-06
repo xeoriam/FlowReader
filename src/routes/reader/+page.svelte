@@ -197,14 +197,7 @@
     sfxSettings = { ...sfx.settings };
   }
 
-  /** v5：全局点按音效——按钮默认 click；可用 data-sfx 指定别的音效或 none。 */
-  function onGlobalClick(e: MouseEvent) {
-    const el = (e.target as HTMLElement | null)?.closest("button");
-    if (!el || el.disabled) return;
-    const flag = el.getAttribute("data-sfx");
-    if (flag === "none") return;
-    void sfx.play((flag as SfxId) ?? "click");
-  }
+  // v5??????????? +layout.svelte?????????/????
 
   // 播放循环代际：暂停/切行时旧循环立即失效。
   let playToken = 0;
@@ -1558,7 +1551,6 @@
     setupMediaSession();
     // v5：音效设置 + 全局点按音效（所有按钮默认 click，data-sfx 可覆盖）。
     sfxSettings = { ...sfx.settings };
-    document.addEventListener("click", onGlobalClick, true);
     updateOrientation();
     window.addEventListener("resize", onResize);
     try {
@@ -1663,7 +1655,6 @@
     if (nextTick) clearInterval(nextTick);
     if (orbSnapTimer) clearTimeout(orbSnapTimer);
     amb.stopAll();
-    document.removeEventListener("click", onGlobalClick, true);
     sfx.setDucked(false);
     window.removeEventListener("resize", onResize);
     void saveProgress();
