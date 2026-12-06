@@ -61,6 +61,32 @@ jobs:
         # --split-per-abi：按 CPU 架构分别打包，不产通用包（v5 包体瘦身）。
         run: npm run tauri android build -- --debug --apk --split-per-abi
 
+      - name: Sign split debug APKs
+        # AGP 9.x + --split-per-abi 产出的分包 debug APK 没有签名，手机会报
+        # “解析失败：安装包没有签名文件”而拒绝安装。这里用标准 debug keystore
+        # 逐个补签（v1+v2）并校验；签完 Upload / Release 仍用同一路径，
+        # 拿到的是已签名的包。
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
+          APKSIGNER="$BT/apksigner"
+          ZIPALIGN="$BT/zipalign"
+          test -x "$APKSIGNER" || { echo "apksigner not found in $BT"; exit 1; }
+          test -x "$ZIPALIGN" || { echo "zipalign not found in $BT"; exit 1; }
+          KS="$HOME/.android/debug.keystore"
+          if [ ! -f "$KS" ]; then
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -keystore "$KS" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          for apk in src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk; do
+            echo "Signing $apk"
+            tmp="$apk.aligned"
+            "$ZIPALIGN" -f -p 4 "$apk" "$tmp"
+            mv "$tmp" "$apk"
+            "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true "$apk"
+            "$APKSIGNER" verify --verbose "$apk"
+          done
+
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
