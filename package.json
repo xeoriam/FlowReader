@@ -6,13 +6,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "prebuild": "node scripts/prune-stale-piper.mjs",
     "build": "vite build",
+    "postbuild": "node scripts/prune-ort-wasm.mjs",
     "preview": "vite preview",
     "prepare": "svelte-kit sync || echo ''",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-    "tauri": "tauri",
-    "prebuild": "node scripts/copy-piper-wasm.mjs"
+    "tauri": "tauri"
   },
   "license": "MIT",
   "dependencies": {

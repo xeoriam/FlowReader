@@ -4,7 +4,7 @@
 
 一款用 Rust + Tauri 2 写的**极简免手翻阅读器**：文字像水流一样逐行浮现、自动滚动，眼睛只跟着焦点行走；能听、能调速、能换字体，横竖屏自动适配，读完还能记下节点、书签和阅读位置。
 
-当前版本：**v4.3**（移动端优先，桌面端 UI 尚未设计）。
+当前版本：**v5.0**（移动端优先，桌面端 UI 尚未设计）。
 
 ## 解决什么问题
 
@@ -17,7 +17,7 @@
 
 目标用户：备考人群（大段背诵资料）、长文阅读者（论文/报告/小说）、需要大字慢速与焦点辅助的视疲劳人群。
 
-## 功能（截至 v4.3）
+## 功能（截至 v5.0）
 
 **流动阅读**
 
@@ -32,7 +32,16 @@
 - 焦点单步推进器：一次只走一个中文字/英文单词，音频领先时连续单步追帧，3.0× 不跳变。
 - 中文焦点按常用二字词最大匹配切分，保证每个焦点单元 ≤ 2 个汉字。
 - 14 首 CC0 真实录音氛围音（雨、风、海浪、篝火、森林、溪流、洞穴、夏夜、沙漠风、城市夜等），双声源交叉淡化无缝循环，独立音量可与朗读混音。来源与许可见 `static/sounds/SOURCES.md`。
+- v5 UI 音效：点按、切章、书签、定时结束、读完一章、跳转、出错、逐行 tick（默认关）共 8 个 CC0 真实录音；朗读时自动闪避压低，音效总开关/音量/分项独立设置。
 - 睡眠定时 15/30/45/60 分钟或「读完本章停」，到点朗读与流动停、氛围音 1.5 秒淡出；MediaSession 锁屏控制（播放/暂停/上一段/下一段）。
+
+**动效（v5）**
+
+- 统一动效语言：微反馈 150ms / 常规 250ms / 场景 350ms，只用 `transform` 与 `opacity`。
+- 焦点在字/词之间 40ms 平滑滑行（仍是严格单步，不跳段）；章节切换旧章下沉、新章浮现；顶部 2px 阅读进度线平滑流动。
+- 按压缩放、底部栏弹簧滑入滑出、悬浮球弹性吸附、书签小圆点飞向进度入口、首页卡片首次依次入场、夜间模式 300ms 交叉过渡、加载骨架屏。
+- 关键操作轻震（书签 / 切章 / 定时），可在设置里关闭。
+- 全部遵循系统「减弱动态效果」（`prefers-reduced-motion`）。
 
 **阅读辅助**
 
@@ -61,11 +70,11 @@
 flowreader/
 ├── crates/flow-core/        # Rust 阅读核心：段落流、节拍器、导入、分章（含单元测试）
 ├── src/                     # SvelteKit 前端
-│   ├── lib/                 # reader / tts / ambience / night / progressStore / store 等
+│   ├── lib/                 # reader / tts / ambience / sfx / motion / night / progressStore / store 等
 │   └── routes/              # +page.svelte（书架）、reader/+page.svelte（阅读页）
 ├── src-tauri/               # Tauri 配置、Rust commands、Android 工程、图标
-├── scripts/                 # 切分器/推进器 Node 测试、piper wasm 拷贝、Android 环境脚本
-├── static/                  # 氛围音 mp3、piper 资源（piper 目录不入库，构建前自动拷贝）
+├── scripts/                 # 切分器/推进器 Node 测试、构建后清理、Android 环境脚本
+├── static/                  # 氛围音与 UI 音效 mp3
 ├── .github/workflows/       # build.yml：Android APK 打包
 └── *.md                     # 产品定位、各版本修改方案、M0 准备记录
 ```
@@ -90,12 +99,12 @@ npm run tauri android dev      # 连真机调试
 ## 构建与打包
 
 ```bash
-npm run build                  # 前端构建到 build/
+npm run build                  # 前端构建到 build/（postbuild 自动删掉用不到的 ORT wasm）
 npm run tauri build            # 产出桌面安装包
-npm run tauri android build -- --debug   # 产出 debug APK
+npm run tauri android build -- --debug --apk --split-per-abi   # 按 CPU 架构分包（不产通用包）
 ```
 
-`npm run prebuild` 会把 piper 的 wasm 资源拷贝到 `static/piper/`（该目录不入库）。推送 `main` 后 `.github/workflows/build.yml` 会在 GitHub Actions 上自动打 Android debug APK，产物在该次运行页面的 Artifacts 里下载；桌面端安装包需本地执行 `npm run tauri build`。
+`npm run build` 的 `postbuild` 会删掉 onnxruntime-web 构建时顺带产出的 wasm（约 49MB）——运行时统一从 jsDelivr 加载，本地副本用不到。Android 打包用 `--split-per-abi`：按 arm64 / arm / x86 / x86_64 分别出 APK，不再打通用包（v5 包体瘦身）。推送 `main` 后 `.github/workflows/build.yml` 会在 GitHub Actions 上自动打包，产物在该次运行页面的 Artifacts 里下载；桌面端安装包需本地执行 `npm run tauri build`。
 
 ## 测试
 
@@ -116,13 +125,14 @@ npm run check                                            # svelte-check 类型�
 | [第4.1版修改方案.md](第4.1版修改方案.md) | v4.1：去掉合成音、中文焦点 1–2 字 |
 | [第4.2版修改方案.md](第4.2版修改方案.md) | v4.2：简约模式朗读跟读、节点持久化、睡眠定时、夜间模式 |
 | [第4.3版修改方案.md](第4.3版修改方案.md) | v4.3：节点入口外显、阅读记录、书签、自动下一章、字距修复、悬浮球拖动 |
+| [第五版修改方案.md](第五版修改方案.md) | v5：UI 音效、动效语言、包体瘦身（交接文档） |
 | [朗读音源调研.md](朗读音源调研.md) | TTS 音源选型调研 |
 | [M0-准备记录.md](M0-准备记录.md) | 环境搭建与各版本实测记录 |
 
 ## 已知限制
 
 - 桌面端 UI 尚未设计，当前以移动端体验为准。
-- 英文语音模型（约 90MB）与中文语音模型（约 60MB）需首次联网下载后缓存。
+- 英文语音模型（约 90MB）、中文语音模型（约 60MB）与推理 wasm 需首次联网下载后缓存。
 - 部分功能（朗读出声、锁屏控制、扫码安装 APK）尚未在真机上完整验收，以 GitHub Actions 产出的安装包为准。
 
 ## 许可证

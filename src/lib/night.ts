@@ -53,15 +53,28 @@ export function applyNightTheme(): boolean {
   return night;
 }
 
+/** v5：切换主题时给 <html> 挂 350ms 的过渡类，避免夜间模式切换闪白。 */
+function animateThemeChange() {
+  try {
+    const el = document.documentElement;
+    el.classList.add("theme-anim");
+    setTimeout(() => el.classList.remove("theme-anim"), 360);
+  } catch {
+    /* 忽略 */
+  }
+}
+
 /** 手动开关：设定夜间与否，并关闭自动（手动优先）。 */
 export function setNightManual(v: boolean): boolean {
   writePref(NIGHT_KEY, v);
   writePref(NIGHT_AUTO_KEY, false);
+  animateThemeChange();
   return applyNightTheme();
 }
 
 /** 自动切换开关：开启后按时间判定，关闭后回到手动值。 */
 export function setNightAuto(v: boolean): boolean {
   writePref(NIGHT_AUTO_KEY, v);
+  animateThemeChange();
   return applyNightTheme();
 }

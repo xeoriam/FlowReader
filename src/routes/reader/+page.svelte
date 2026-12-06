@@ -23,6 +23,8 @@
   import { cacheProgress, readCachedProgress } from "$lib/progressStore";
   import { AMBIENCE_DEFS, AmbienceMixer, type AmbienceId } from "$lib/ambience";
   import { VOICE_OPTIONS, VoiceTts, type LoadProgress, type TtsDiagnostics, type TtsLang } from "$lib/tts";
+  import { sfx, type SfxId, type SfxSettings } from "$lib/sfx";
+  import { DUR, reducedMotion } from "$lib/motion";
   import { applyNightTheme, getNightAuto, resolveNight, setNightAuto, setNightManual } from "$lib/night";
   import Icon from "$lib/Icon.svelte";
   import { ambHint, ambLabel, diagText, dict, fontLabel, lang, setLang, t } from "$lib/i18n";
@@ -151,6 +153,7 @@
   let minSegStartMs = 0;
   let minSegAudioMs = -1;
   let minSegAudioAt = 0;
+  let lastTickPara = -1;
 
   // v4.2 §3：睡眠定时（分钟档 + 读完本章停）。
   type SleepChoice =
@@ -177,6 +180,31 @@
   let orbDragging = $state(false);
   let orbSnapping = $state(false);
   let orbSnapTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // ---------- v5：音效 / 动效状态 ----------
+  /** 音效与触觉设置（与首页共用一份 localStorage 偏好）。 */
+  let sfxSettings = $state<SfxSettings>({ ...sfx.settings });
+  /** 焦点滑行标记：当前焦点单元的位置，40ms 平滑滑过去。 */
+  let focusLineEl = $state<HTMLParagraphElement | null>(null);
+  let marker = $state({ x: 0, y: 0, w: 0, h: 0 });
+  /** 章节切换过渡：out（旧章下沉 200ms）→ 换内容 → in（新章浮现 300ms）。 */
+  let chapTransition = $state<"" | "out" | "in">("");
+  /** 睡眠定时到点：屏幕缓缓变暗 1.5s。 */
+  let sleepDim = $state(false);
+
+  function setSfx(patch: Partial<SfxSettings>) {
+    sfx.saveSettings(patch);
+    sfxSettings = { ...sfx.settings };
+  }
+
+  /** v5：全局点按音效——按钮默认 click；可用 data-sfx 指定别的音效或 none。 */
+  function onGlobalClick(e: MouseEvent) {
+    const el = (e.target as HTMLElement | null)?.closest("button");
+    if (!el || el.disabled) return;
+    const flag = el.getAttribute("data-sfx");
+    if (flag === "none") return;
+    void sfx.play((flag as SfxId) ?? "click");
+  }
 
   // 播放循环代际：暂停/切行时旧循环立即失效。
   let playToken = 0;
@@ -221,6 +249,21 @@
     focusUnits.length > 0 ? Math.min(focusUnit, focusUnits.length - 1) : 0,
   );
 
+  // v5：焦点滑行标记的位置（跟着 .u-focus 走，CSS 里 40ms 过渡）。
+  $effect(() => {
+    if (!focusLineEl || focusUnitClamped < 0 || focusUnits.length === 0) return;
+    void tick().then(() => {
+      const el = focusLineEl?.querySelector<HTMLElement>(".u-focus");
+      if (!el) return;
+      marker = {
+        x: el.offsetLeft,
+        y: el.offsetTop,
+        w: el.offsetWidth,
+        h: el.offsetHeight,
+      };
+    });
+  });
+
   // 当前章节（level ≤ 2 的最近一章）与章内段号。
   const chapters2 = $derived(
     ((doc as FlowDocument | null)?.chapters ?? []).filter((c) => c.level <= 2),
@@ -263,6 +306,14 @@
   const isBookEnd = $derived(
     isChapterEnd && currentChapter !== null && nextChapter === null && chapters2.length > 0,
   );
+
+  // v5：读到章末时播一次庆祝小琶音（只在进入章末的那一下响，翻回来再读会再响一次）。
+  let lastChapterEnd = false;
+  $effect(() => {
+    const atEnd = isChapterEnd;
+    if (atEnd && !lastChapterEnd) void sfx.play("chapter-done");
+    lastChapterEnd = atEnd;
+  });
 
   // v4.3 §4：焦点词滑到悬浮球附近时，球自动再淡一档（或滑开）。
   const orbNearFocus = $derived.by(() => {
@@ -362,7 +413,7 @@
     toastMsg = msg;
     toastKey++;
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toastMsg = ""), 1500);
+    toastTimer = setTimeout(() => (toastMsg = ""), 2000);
   }
 
   // ---------- 切行（按实测宽度；字体/字号/方向变化时重切，保持当前段落位置） ----------
@@ -480,6 +531,7 @@
       const lineSecs =
         lineDurationSecs(line.text, DEFAULT_WPM, speed) + (line.isHeading ? 0.5 : 0);
       if (ttsOn) {
+        sfx.setDucked(true);
         const res = await voice.speak(line.text, speed, {
           onTime: (elapsed, duration) => {
             if (token !== playToken || units.length === 0) return;
@@ -492,6 +544,7 @@
             );
           },
         });
+        sfx.setDucked(false);
         ttsFallback = voice.usingSystemFallback;
         if (token !== playToken || !playing) return;
         if (res.ok && res.engine !== "system") {
@@ -613,30 +666,63 @@
     }
   }
 
-  function step(delta: number) {
-    const target = delta > 0 ? nextReadable(lines, index + 1) : index - 1;
-    if (target >= 0 && target < lines.length) {
-      playToken++;
-      voice.stop();
+  /** 某段属于哪一章（level ≤ 2 的最近一章）。 */
+  function chapterAtPara(para: number): Chapter | null {
+    let cur: Chapter | null = null;
+    for (const c of chapters2) {
+      if (c.start_para <= para) cur = c;
+      else break;
+    }
+    return cur;
+  }
+
+  /**
+   * v5：跳行统一入口。跨章时播放章节提示音（先听到再看到），新章做 300ms 浮现；
+   * 从目录点章节时（sink=true）额外先让旧章下沉淡出 200ms。
+   */
+  function goToLine(target: number, sink = false) {
+    if (target < 0 || target >= lines.length) return;
+    playToken++;
+    voice.stop();
+    const changed =
+      chapterAtPara(lines[target].paraIndex)?.start_para !==
+      currentChapter?.start_para;
+    const apply = () => {
       index = target;
       focusStepper.reset(0);
       restartLoop();
       void saveProgress();
+    };
+    const animate = changed && !reducedMotion();
+    if (changed) {
+      void sfx.play("page-chime");
+      sfx.haptic(10);
+    }
+    if (animate && sink) {
+      chapTransition = "out";
+      setTimeout(() => {
+        apply();
+        chapTransition = "in";
+        setTimeout(() => (chapTransition = ""), DUR.scene);
+      }, 200);
+      return;
+    }
+    apply();
+    if (animate) {
+      chapTransition = "in";
+      setTimeout(() => (chapTransition = ""), DUR.scene);
     }
   }
 
-  function jumpToPara(paraIndex: number) {
+  function step(delta: number) {
+    goToLine(delta > 0 ? nextReadable(lines, index + 1) : index - 1);
+  }
+
+  function jumpToPara(paraIndex: number, sink = false) {
     const li = lines.findIndex(
       (l) => l.paraIndex >= paraIndex && l.text.trim() !== "",
     );
-    if (li >= 0) {
-      playToken++;
-      voice.stop();
-      index = li;
-      focusStepper.reset(0);
-      restartLoop();
-      void saveProgress();
-    }
+    if (li >= 0) goToLine(li, sink);
   }
 
   // ---------- 氛围音（v2 §1，v4 §1：真实录音为主） ----------
@@ -685,7 +771,9 @@
     if (trialBusy) return;
     trialBusy = id;
     showToast(t().trialBusy);
+    sfx.setDucked(true);
     const res = await voice.trial(id);
+    sfx.setDucked(false);
     trialBusy = null;
     if (res.ok) {
       showToast(
@@ -913,6 +1001,11 @@
     if (minimal) setMinPlaying(false);
     else setPlaying(false);
     amb.fadeOutStop(1500);
+    // v5：定时结束音 + 屏幕缓缓变暗 1.5s（与氛围音淡出同步）。
+    void sfx.play("timer-chime");
+    sfx.haptic([10, 40, 10]);
+    sleepDim = true;
+    setTimeout(() => (sleepDim = false), 1600);
     showToast(t().sleepFired);
     void saveProgress();
   }
@@ -937,7 +1030,36 @@
     drawerOpen = true;
   }
 
-  function addBookmark() {
+  /** v5：小圆点从按钮沿弧线飞到顶部进度线，告诉用户“书签去哪了”。 */
+  function flyToProgress(from: HTMLElement) {
+    try {
+      const dot = document.createElement("span");
+      dot.className = "fly-dot";
+      const r = from.getBoundingClientRect();
+      dot.style.left = `${r.left + r.width / 2}px`;
+      dot.style.top = `${r.top + r.height / 2}px`;
+      document.body.appendChild(dot);
+      const dx = window.innerWidth / 2 - (r.left + r.width / 2);
+      const dy = 6 - (r.top + r.height / 2);
+      const anim = dot.animate(
+        [
+          { transform: "translate(0, 0) scale(1)", opacity: 1 },
+          {
+            transform: `translate(${dx * 0.5}px, ${dy * 0.5 - 50}px) scale(0.8)`,
+            opacity: 1,
+            offset: 0.55,
+          },
+          { transform: `translate(${dx}px, ${dy}px) scale(0.3)`, opacity: 0 },
+        ],
+        { duration: 400, easing: "cubic-bezier(0.33, 1, 0.68, 1)" },
+      );
+      anim.onfinish = () => dot.remove();
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  function addBookmark(from?: HTMLElement) {
     const line = lines[index];
     if (!line) return;
     if (bookmarks.some((b) => b.line_index === index)) {
@@ -956,6 +1078,19 @@
     ];
     void saveProgress();
     showToast(t().bookmarkAdded(line.paraIndex + 1));
+    void sfx.play("bookmark-pop");
+    sfx.haptic(10);
+    if (from && !reducedMotion()) {
+      from.animate(
+        [
+          { transform: "scale(1)" },
+          { transform: "scale(1.15)" },
+          { transform: "scale(1)" },
+        ],
+        { duration: 200, easing: "ease-out" },
+      );
+      flyToProgress(from);
+    }
   }
 
   function renameBookmark(id: string, note: string) {
@@ -1103,6 +1238,7 @@
    */
   function startMinStepper() {
     stopMinStepper();
+    lastTickPara = -1;
     minStepTimer = setInterval(() => {
       if (!charStream || !minPlaying) return;
       const now = performance.now();
@@ -1119,6 +1255,12 @@
       }
       target = Math.min(target, minSegStartIdx + Math.max(0, minSegCum.length - 1));
       if (charIndex < target) charIndex = Math.min(charIndex + 1, target);
+      // v5：逐行流动 tick（默认关）——每进一个新段落响一个极轻的 tick。
+      const p = charStream.paraOf[Math.min(charIndex, charStream.paraOf.length - 1)] ?? 0;
+      if (p !== lastTickPara) {
+        lastTickPara = p;
+        void sfx.play("flow-tick");
+      }
     }, 40);
   }
 
@@ -1149,12 +1291,14 @@
       minSegStartMs = performance.now();
       minSegAudioMs = -1;
       startMinStepper();
+      sfx.setDucked(true);
       const res = await voice.speak(text, speed, {
         onTime: (elapsed) => {
           minSegAudioMs = elapsed * 1000;
           minSegAudioAt = performance.now();
         },
       });
+      sfx.setDucked(false);
       stopMinStepper();
       if (token !== minTtsToken || !minimal || !minPlaying) return;
       if (!res.ok) {
@@ -1340,6 +1484,12 @@
 
   // v3 §3：点屏幕其他区域 → 底部栏自动归位为收起态（只留一行最小控制条）。
   // 选完设置不立即收起；只有“点其他区域”才触发。
+  function setDock(open: boolean) {
+    if (dockOpen === open) return;
+    dockOpen = open;
+    void sfx.play("click");
+  }
+
   function onPageTap(e: MouseEvent) {
     const t = e.target as HTMLElement;
     if (
@@ -1349,7 +1499,7 @@
     ) {
       return;
     }
-    dockOpen = false;
+    setDock(false);
     fontPanelOpen = false;
     timerPopOpen = false;
   }
@@ -1406,6 +1556,9 @@
     nightAuto = getNightAuto();
     applyNightTheme();
     setupMediaSession();
+    // v5：音效设置 + 全局点按音效（所有按钮默认 click，data-sfx 可覆盖）。
+    sfxSettings = { ...sfx.settings };
+    document.addEventListener("click", onGlobalClick, true);
     updateOrientation();
     window.addEventListener("resize", onResize);
     try {
@@ -1492,6 +1645,7 @@
     } catch (e) {
       error = t().docLoadFail(e instanceof Error ? e.message : String(e));
       loading = false;
+      void sfx.play("error-thud");
     }
     // 悬浮球默认位置（右下角）。
     orbPos = { x: Math.max(8, window.innerWidth - 56), y: Math.max(8, window.innerHeight - 180) };
@@ -1509,6 +1663,8 @@
     if (nextTick) clearInterval(nextTick);
     if (orbSnapTimer) clearTimeout(orbSnapTimer);
     amb.stopAll();
+    document.removeEventListener("click", onGlobalClick, true);
+    sfx.setDucked(false);
     window.removeEventListener("resize", onResize);
     void saveProgress();
   });
@@ -1520,7 +1676,7 @@
   onclick={onPageTap}
   onkeydown={(e) => {
     if (e.key === "Escape") {
-      dockOpen = false;
+      setDock(false);
       fontPanelOpen = false;
       drawerOpen = false;
     }
@@ -1530,6 +1686,16 @@
     {#key toastKey}
       <div class="toast">{toastMsg}</div>
     {/key}
+  {/if}
+
+  <!-- v5：顶部 2px 阅读进度线（随焦点平滑流动，极简模式也保留）。 -->
+  <div class="read-progress" aria-hidden="true">
+    <span
+      style="transform: scaleX({minimal && charStream ? charIndex / Math.max(1, charStream.text.length) : progressPct / 100});"
+    ></span>
+  </div>
+  {#if sleepDim}
+    <div class="sleep-dim" aria-hidden="true"></div>
   {/if}
 
   {#if minimal && charStream}
@@ -1569,7 +1735,7 @@
         class:dragging={orbDragging}
         class:snapping={orbSnapping}
         class:faded={orbNearFocus && !orbMenuOpen}
-        style="left: {orbPos.x}px; top: {orbPos.y}px; transform: translateX({orbShift}px);"
+        style="transform: translate({orbPos.x}px, {orbPos.y}px) translateX({orbShift}px);"
         onpointerdown={onOrbPointerDown}
         aria-label={$dict.orbAria}
       >
@@ -1641,7 +1807,11 @@
     </header>
 
     {#if loading}
-      <div class="bento status">{$dict.loadingDoc}</div>
+      <div class="bento status skeleton" aria-label={$dict.loadingDoc}>
+        <span class="sk-line"></span>
+        <span class="sk-line"></span>
+        <span class="sk-line"></span>
+      </div>
     {:else if error}
       <div class="bento status">
         <p>{error}</p>
@@ -1670,12 +1840,20 @@
       <!-- 流动阅读区：焦点行居中偏上，上下各两行渐隐；焦点逐字滑动 -->
       <div
         class="viewport {orientation}"
+        class:chap-out={chapTransition === "out"}
+        class:chap-in={chapTransition === "in"}
         bind:this={viewportEl}
         style="--read-size: {fontSize}px; --read-font: {FONT_CSS[fontKey]}"
       >
         {#each visible as { line, offset }}
           {#if offset === 0}
-            <p class="flow-line focus" class:heading={line.isHeading}>
+            <p class="flow-line focus" class:heading={line.isHeading} bind:this={focusLineEl}>
+              <!-- v5：焦点滑行标记（40ms 平滑滑到下一个字/词，不再瞬跳）。 -->
+              <span
+                class="focus-marker"
+                aria-hidden="true"
+                style="transform: translate({marker.x}px, {marker.y}px); width: {marker.w}px; height: {marker.h}px;"
+              ></span>
               {#each focusUnits as u, i}
                 <span
                   class:u-read={i < focusUnitClamped}
@@ -1710,7 +1888,7 @@
             <p class="muted">{$dict.autoNextOffNote}</p>
           {/if}
           <div class="row">
-            <button class="primary" onclick={enterNextChapter}>{$dict.enterNext}</button>
+            <button class="primary" data-sfx="none" onclick={enterNextChapter}>{$dict.enterNext}</button>
             <button class="capsule" onclick={cancelNextOffer}>{$dict.stayChapter}</button>
           </div>
         </div>
@@ -1726,7 +1904,7 @@
               <button class="primary" onclick={() => jumpToPara(chapters2[0].start_para)}>{$dict.backFirstChapter}</button>
               <button class="capsule" onclick={() => goto("/")}>{$dict.backShelf2}</button>
             {:else if nextChapter}
-              <button class="primary" onclick={() => enterChapter(nextChapter!)}>{$dict.nextChapterBtn(nextChapter.title)}</button>
+              <button class="primary" data-sfx="none" onclick={() => enterChapter(nextChapter!)}>{$dict.nextChapterBtn(nextChapter.title)}</button>
             {/if}
           </div>
         </div>
@@ -1816,7 +1994,7 @@
               <Icon name="tts" size={16} /> {$dict.readAloud} {$dict.onOff(ttsOn)}
             </button>
             <!-- v4.3 §1：书签——当前段存一条，可写一句备注。 -->
-            <button class="capsule" onclick={addBookmark}>
+            <button class="capsule" data-sfx="none" onclick={(e) => addBookmark(e.currentTarget)}>
               <Icon name="bookmark" size={16} /> {$dict.bookmarkBtn}
             </button>
             <div class="timer-cell">
@@ -1978,6 +2156,55 @@
                     </div>
                     <p class="about-note">{$dict.settingsAbout}</p>
                   </div>
+                  <!-- v5：音效与触觉（总开关 / 音量 / 分项 / 触觉）。 -->
+                  <div class="voice-sec">
+                    <p class="sec-title">{$dict.soundTitle}</p>
+                    <div class="lang-row">
+                      <button
+                        class="capsule sm"
+                        class:on={sfxSettings.enabled}
+                        onclick={() => setSfx({ enabled: !sfxSettings.enabled })}
+                      >
+                        {$dict.sfxMasterBtn(sfxSettings.enabled)}
+                      </button>
+                      <button
+                        class="capsule sm"
+                        class:on={sfxSettings.haptics}
+                        onclick={() => setSfx({ haptics: !sfxSettings.haptics })}
+                      >
+                        {$dict.hapticBtn(sfxSettings.haptics)}
+                      </button>
+                    </div>
+                    {#if sfxSettings.enabled}
+                      <label class="ctl">
+                        {$dict.sfxVolume(Math.round(sfxSettings.volume * 100))}
+                        <Slider
+                          value={sfxSettings.volume}
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          format={(v) => `${Math.round(v * 100)}%`}
+                          label={$dict.sfxVolumeLabel}
+                          oninput={(v) => setSfx({ volume: v })}
+                        />
+                      </label>
+                      <div class="lang-row">
+                        <button class="capsule sm" class:on={sfxSettings.ops} onclick={() => setSfx({ ops: !sfxSettings.ops })}>
+                          {$dict.sfxOps}
+                        </button>
+                        <button class="capsule sm" class:on={sfxSettings.chapter} onclick={() => setSfx({ chapter: !sfxSettings.chapter })}>
+                          {$dict.sfxChapter}
+                        </button>
+                        <button class="capsule sm" class:on={sfxSettings.timer} onclick={() => setSfx({ timer: !sfxSettings.timer })}>
+                          {$dict.sfxTimer}
+                        </button>
+                        <button class="capsule sm" class:on={sfxSettings.flow} onclick={() => setSfx({ flow: !sfxSettings.flow })}>
+                          {$dict.sfxFlow}
+                        </button>
+                      </div>
+                    {/if}
+                    <p class="about-note">{$dict.sfxAbout}</p>
+                  </div>
                 </div>
               {/if}
             </div>
@@ -2021,7 +2248,7 @@
           </button>
           <button
             class="dock-expand"
-            onclick={() => (dockOpen = true)}
+            onclick={() => setDock(true)}
             aria-label={$dict.expandDock}
           >
             <Icon name="chevron-up" size={18} />
@@ -2056,8 +2283,9 @@
                   class="chapter-item"
                   class:current={currentChapter?.title === c.title}
                   class:lv1={c.level === 1}
+                  data-sfx="none"
                   onclick={() => {
-                    jumpToPara(c.start_para);
+                    jumpToPara(c.start_para, true);
                     drawerOpen = false;
                   }}
                 >
@@ -2104,6 +2332,7 @@
                 <div class="node-item">
                   <button
                     class="node-main"
+                    data-sfx="jump-blip"
                     onclick={() => {
                       jumpToPara(n.para_index);
                       drawerOpen = false;
@@ -2184,7 +2413,7 @@
                   role="group"
                   aria-label={$dict.bookmarkAria}
                 >
-                  <button class="node-main" onclick={() => jumpToBookmark(b)}>
+                  <button class="node-main" data-sfx="jump-blip" onclick={() => jumpToBookmark(b)}>
                     <span class="node-kind"><Icon name="bookmark" size={13} /></span>
                     <span class="node-text">
                       <span class="node-title">{b.note || $dict.bookmarkDefault(b.para_index + 1)}</span>
@@ -2373,7 +2602,7 @@
     transition: width 0.3s ease;
   }
 
-  /* 顶部轻量 toast：不遮挡操作区，1.5 秒消失 */
+  /* 顶部轻量 toast：不遮挡操作区，2 秒消失 */
   .toast {
     position: fixed;
     top: 12px;
@@ -2385,7 +2614,7 @@
     padding: 8px 16px;
     border-radius: 999px;
     z-index: 120;
-    animation: toast-in 0.2s ease;
+    animation: toast-in 250ms cubic-bezier(0.33, 1, 0.68, 1);
     white-space: nowrap;
     max-width: 90vw;
     overflow: hidden;
@@ -2395,12 +2624,124 @@
   @keyframes toast-in {
     from {
       opacity: 0;
-      transform: translate(-50%, -6px);
+      transform: translate(-50%, 12px);
     }
     to {
       opacity: 1;
       transform: translate(-50%, 0);
     }
+  }
+
+  /* v5：顶部 2px 阅读进度线（transform 过渡，不触发布局）。 */
+  .read-progress {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    z-index: 130;
+    pointer-events: none;
+  }
+
+  .read-progress span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transform-origin: left center;
+    transition: transform 250ms cubic-bezier(0.33, 1, 0.68, 1);
+  }
+
+  /* v5：睡眠定时到点，屏幕缓缓变暗 1.5s 后回亮。 */
+  .sleep-dim {
+    position: fixed;
+    inset: 0;
+    z-index: 125;
+    background: #000;
+    pointer-events: none;
+    animation: sleep-dim 1600ms ease-out both;
+  }
+
+  @keyframes sleep-dim {
+    0% {
+      opacity: 0;
+    }
+    70% {
+      opacity: 0.85;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
+  /* v5：加载骨架——3 行呼吸式浅灰条，不转圈。 */
+  .skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .sk-line {
+    height: 14px;
+    border-radius: 7px;
+    background: var(--surface-2);
+    animation: sk-breathe 600ms ease-in-out infinite alternate;
+  }
+
+  .sk-line:nth-child(2) {
+    width: 86%;
+    animation-delay: 100ms;
+  }
+
+  .sk-line:nth-child(3) {
+    width: 64%;
+    animation-delay: 200ms;
+  }
+
+  @keyframes sk-breathe {
+    from {
+      opacity: 0.45;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  /* v5：章节切换——旧章下沉淡出 200ms，新章从下方浮现 300ms。 */
+  .viewport.chap-out {
+    animation: chap-out 200ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+  }
+
+  .viewport.chap-in {
+    animation: chap-in 300ms cubic-bezier(0.33, 1, 0.68, 1);
+  }
+
+  @keyframes chap-out {
+    to {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+  }
+
+  @keyframes chap-in {
+    from {
+      opacity: 0;
+      transform: translateY(20px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* v5：书签小圆点飞向进度入口。 */
+  .fly-dot {
+    position: fixed;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent);
+    z-index: 140;
+    pointer-events: none;
   }
 
   /* 阅读区：焦点行固定在视觉中心偏上 */
@@ -2439,7 +2780,7 @@
 
   .flow-line {
     margin: 10px 0;
-    transition: opacity 0.3s ease;
+    transition: opacity 250ms cubic-bezier(0.33, 1, 0.68, 1);
   }
 
   .flow-line.dim {
@@ -2450,7 +2791,8 @@
     font-weight: 600;
     border-left: 3px solid var(--accent);
     padding-left: 12px;
-    animation: rise 0.3s ease;
+    position: relative;
+    animation: rise 250ms cubic-bezier(0.33, 1, 0.68, 1);
   }
 
   .flow-line.heading {
@@ -2464,11 +2806,27 @@
   }
 
   .flow-line .u-focus {
-    background: var(--accent);
     color: #fff;
     border-radius: 4px;
     padding: 0 2px;
     margin: 0 -2px;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* v5：焦点滑行标记——橙色圆角块在字/词之间 40ms 平滑滑动，不再瞬跳。 */
+  .focus-marker {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 0;
+    border-radius: 4px;
+    background: var(--accent);
+    pointer-events: none;
+    transition:
+      transform 40ms linear,
+      width 40ms linear,
+      height 40ms linear;
   }
 
   /* v3 §2：焦点行附近的极小字号段位标注（替代右下角专注浮块） */
@@ -2500,7 +2858,7 @@
   @keyframes rise {
     from {
       opacity: 0;
-      transform: translateY(6px);
+      transform: translateY(8px);
     }
     to {
       opacity: 1;
@@ -2536,19 +2894,19 @@
     margin-top: 8px;
   }
 
-  /* v3 §3：底部栏展开/收起的轻微滑动过渡（200ms 内） */
+  /* v3 §3：底部栏展开/收起的弹簧式滑动（300ms，轻微过冲） */
   .dock-anim {
-    animation: dock-in 0.2s ease;
+    animation: dock-in 300ms cubic-bezier(0.34, 1.56, 0.64, 1);
   }
 
   @keyframes dock-in {
     from {
       opacity: 0;
-      transform: translateY(8px);
+      transform: translateY(24px) scale(0.98);
     }
     to {
       opacity: 1;
-      transform: translateY(0);
+      transform: translateY(0) scale(1);
     }
   }
 
@@ -3026,6 +3384,8 @@
 
   .orb {
     position: fixed;
+    left: 0;
+    top: 0;
     z-index: 80;
     width: 40px;
     height: 40px;
@@ -3045,7 +3405,7 @@
     transition: opacity 0.2s ease;
   }
 
-  /* v4.3 §4：拖动时不透明、跟手无延迟；松手吸附时 150ms 缓动。 */
+  /* v4.3 §4：拖动时不透明、跟手无延迟；松手吸附时弹性缓动（v5：transform 位移）。 */
   .orb.dragging {
     opacity: 1;
     transition: none;
@@ -3054,8 +3414,7 @@
 
   .orb.snapping {
     transition:
-      left 150ms ease,
-      top 150ms ease,
+      transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1),
       opacity 0.2s ease;
   }
 
@@ -3273,5 +3632,27 @@
     color: var(--accent-text);
     font-size: 13px;
     gap: 2px;
+  }
+
+  /* v5：系统“减弱动态效果”时，动效退化为 100ms 或直接切换。 */
+  @media (prefers-reduced-motion: reduce) {
+    .toast,
+    .flow-line.focus,
+    .dock-anim,
+    .viewport.chap-in,
+    .viewport.chap-out {
+      animation-duration: 100ms !important;
+    }
+    .focus-marker,
+    .read-progress span,
+    .min-strip {
+      transition: none !important;
+    }
+    .sk-line {
+      animation: none;
+    }
+    .orb.snapping {
+      transition: opacity 0.2s ease;
+    }
   }
 </style>

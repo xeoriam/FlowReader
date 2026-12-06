@@ -132,6 +132,12 @@ button {
   border-radius: var(--radius-sm);
   padding: 8px 16px;
   cursor: pointer;
+  /* v5：按压微反馈（150ms 弹回）。用独立的 scale 属性，不覆盖组件自己的 transform。 */
+  transition: scale 150ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+button:active:not(:disabled) {
+  scale: 0.96;
 }
 
 button.primary {
@@ -141,4 +147,24 @@ button.primary {
 
 button.primary:hover {
   opacity: 0.9;
+}
+
+/* v5：夜间/日间主题切换的 300ms 交叉过渡（只在一小段时间内挂上，避免全局常驻开销）。 */
+html.theme-anim,
+html.theme-anim * {
+  transition:
+    background-color 300ms ease,
+    color 300ms ease,
+    border-color 300ms ease !important;
+}
+
+/* v5：系统“减弱动态效果”时关闭按压缩放。 */
+@media (prefers-reduced-motion: reduce) {
+  button:active:not(:disabled) {
+    scale: 1;
+  }
+  html.theme-anim,
+  html.theme-anim * {
+    transition: none !important;
+  }
 }

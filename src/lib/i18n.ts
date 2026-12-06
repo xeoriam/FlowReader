@@ -186,6 +186,18 @@ const zh = {
   orbHideBtn: (hidden: boolean) => `隐藏悬浮球 · ${hidden ? "已隐藏" : "显示中"}`,
   settingsAbout:
     "自动进章：读完一章 3 秒后进入下一章，可随时取消。悬浮球隐藏后可用右边缘的小标签唤回。",
+  // ---------- v5：音效与触觉 ----------
+  soundTitle: "音效与触觉",
+  sfxMasterBtn: (on: boolean) => `音效总开关 · ${on ? "开" : "关"}`,
+  hapticBtn: (on: boolean) => `触觉反馈 · ${on ? "开" : "关"}`,
+  sfxVolume: (pct: number) => `音效音量 ${pct}%`,
+  sfxVolumeLabel: "音效音量",
+  sfxOps: "操作音",
+  sfxChapter: "章节提示音",
+  sfxTimer: "定时结束音",
+  sfxFlow: "流动 tick（默认关）",
+  sfxAbout:
+    "点按、切章、书签、定时都有真实录音音效；朗读时音效自动压低，不盖过人声。触觉反馈只在书签、切章、定时三处轻震，iOS 不支持时自动跳过。",
   readAloudToggle: "朗读开关",
   sleepTimerAria: "睡眠定时",
   nightAria: "夜间模式",
@@ -386,6 +398,17 @@ const en: Dict = {
   orbHideBtn: (hidden: boolean) => `Hide floating ball · ${hidden ? "Hidden" : "Shown"}`,
   settingsAbout:
     "Auto-advance: enters the next chapter 3s after finishing one; cancel anytime. After hiding the floating ball, bring it back with the small tab on the right edge.",
+  soundTitle: "Sound & haptics",
+  sfxMasterBtn: (on: boolean) => `Sound effects · ${on ? "On" : "Off"}`,
+  hapticBtn: (on: boolean) => `Haptics · ${on ? "On" : "Off"}`,
+  sfxVolume: (pct: number) => `SFX volume ${pct}%`,
+  sfxVolumeLabel: "SFX volume",
+  sfxOps: "UI sounds",
+  sfxChapter: "Chapter chimes",
+  sfxTimer: "Timer chime",
+  sfxFlow: "Flow tick (off by default)",
+  sfxAbout:
+    "Taps, chapter changes, bookmarks and the sleep timer use real recorded sounds; they duck automatically while reading aloud so they never cover the voice. Haptics only buzz on bookmark, chapter change and timer fire, and are skipped on iOS.",
   readAloudToggle: "Read-aloud toggle",
   sleepTimerAria: "Sleep timer",
   nightAria: "Night mode",

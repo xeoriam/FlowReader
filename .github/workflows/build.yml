@@ -55,17 +55,18 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build Android debug APK
+      - name: Build Android debug APKs (split per ABI)
         # 必须加 --apk：默认产 AAB，AGP 9.x 的 debug bundle 签名会报
         # "Self-suppression not permitted"（signUniversalDebugBundle）而失败。
-        run: npm run tauri android build -- --debug --apk
+        # --split-per-abi：按 CPU 架构分别打包，不产通用包（v5 包体瘦身）。
+        run: npm run tauri android build -- --debug --apk --split-per-abi
 
-      - name: Upload APK
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: FlowReader-debug-apk
-          # tauri android build --apk 产出的是 universal 包
-          path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          # 分架构后每个 flavor 一个 APK：arm64 / arm / x86 / x86_64。
+          path: src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk
           if-no-files-found: error
 
       - name: Publish APK to Release
@@ -77,7 +78,8 @@ jobs:
           tag_name: debug-latest
           name: FlowReader 调试版（最新）
           prerelease: true
-          files: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          files: |
+            src-tauri/gen/android/app/build/outputs/apk/*/debug/*.apk
           body: |
-            自动构建的调试版 APK，每次推送到 main 分支后更新。
+            自动构建的调试版 APK（按 CPU 架构分包，不再提供通用包），每次推送到 main 分支后更新。
             提交：${{ github.sha }}

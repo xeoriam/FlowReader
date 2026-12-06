@@ -39,6 +39,13 @@ export const PIPER_EN_URL =
   "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx";
 /** onnxruntime-web wasm 文件走 jsDelivr（与本地 node_modules 里 1.31.1 同版本）。 */
 export const ORT_WASM_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+/**
+ * v5 包体瘦身：Piper 中文 G2P 的 wasm（约 60MB）不再拷进 static/ 随包分发，
+ * 首次需要中文朗读时再从 jsDelivr 下载（版本与 package.json 的 piper-plus 一致）。
+ * 下载后由浏览器缓存，之后离线可用；离线且从未下载过时回退系统语音。
+ */
+export const PIPER_WASM_CDN =
+  "https://cdn.jsdelivr.net/npm/piper-plus@0.9.1/dist/rust-wasm/piper_plus_wasm.js";
 
 export interface LoadProgress {
   stage: string;
@@ -455,7 +462,7 @@ export class VoiceTts {
       const inst = await PiperPlus.initialize({
         model: url,
         ort,
-        wasmG2pUrl: `${import.meta.env.BASE_URL}piper/piper_plus_wasm.js`,
+        wasmG2pUrl: PIPER_WASM_CDN,
         onProgress: (info: { stage: string; progress: number; message: string }) => {
           this.emitProgress({
             stage: "piper",

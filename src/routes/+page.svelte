@@ -28,12 +28,24 @@
 >([]);
   // v4.3 §5：夜间模式入口（首页也能切换）。
   let night = $state(false);
+  // v5：Bento 卡片首次进入时依次上升淡入（每个会话只做一次）。
+  let intro = $state(false);
 
   function toggleNightHome() {
     night = setNightManual(!night);
   }
 
   onMount(async () => {
+    // v5：卡片入场动效只在本次会话第一次打开首页时播放。
+    try {
+      if (sessionStorage.getItem("flowreader-intro") !== "1") {
+        intro = true;
+        sessionStorage.setItem("flowreader-intro", "1");
+        setTimeout(() => (intro = false), 1200);
+      }
+    } catch {
+      /* 忽略 */
+    }
     // v4.3 §5：夜间模式偏好（手动优先，自动按时间）。
     night = resolveNight();
     applyNightTheme();
@@ -137,7 +149,7 @@
     </div>
   </header>
 
-  <section class="grid">
+  <section class="grid" class:intro>
     <!-- 继续阅读：主卡片，占两列 -->
     <article class="bento hero">
       <p class="eyebrow">{$dict.continueReading}</p>
@@ -269,6 +281,44 @@
 
   .hero {
     grid-column: span 2;
+  }
+
+  /* v5：Bento 卡片首次进入时依次上升淡入（每个会话只做一次）。 */
+  .grid.intro .bento {
+    animation: card-rise 350ms cubic-bezier(0.33, 1, 0.68, 1) both;
+  }
+
+  .grid.intro .bento:nth-child(2) {
+    animation-delay: 40ms;
+  }
+
+  .grid.intro .bento:nth-child(3) {
+    animation-delay: 80ms;
+  }
+
+  .grid.intro .bento:nth-child(4) {
+    animation-delay: 120ms;
+  }
+
+  .grid.intro .bento:nth-child(5) {
+    animation-delay: 160ms;
+  }
+
+  @keyframes card-rise {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .grid.intro .bento {
+      animation: none;
+    }
   }
 
   @media (max-width: 720px) {
