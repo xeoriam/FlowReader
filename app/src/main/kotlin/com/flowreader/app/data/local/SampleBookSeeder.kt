@@ -31,13 +31,17 @@ object SampleBookSeeder {
             return false
         }
         // An insert failure (e.g. a closed/corrupt DB) must report "not
-        // seeded", not throw into the launch path.
+        // seeded", not throw into the launch path. A failure AFTER the book
+        // row was inserted would otherwise leave a half-seeded sample book
+        // (book row, no chapters) that the next launch never retries
+        // (countBooks() > 0) — drop the row so seeding is retried.
         return try {
             db.bookDao().insertBook(parsed.book)
             db.chapterDao().insertChapters(parsed.chapters)
             if (parsed.nodes.isNotEmpty()) db.nodeDao().insertNodes(parsed.nodes)
             true
         } catch (_: Exception) {
+            runCatching { db.bookDao().deleteBook(parsed.book.id) }
             false
         }
     }
@@ -53,7 +57,7 @@ object SampleBookSeeder {
         val bookJson = root.getJSONObject("book")
         val book = BookEntity(
             id = "sample",
-            title = bookJson.optString("titleZh"),
+            title = bookJson.optString("titleZh").ifEmpty { "2027 考研政治核心背诵笔记" },
             editor = bookJson.optString("editor").ifEmpty { null },
             partLabel = bookJson.optString("part").ifEmpty { null },
             totalParagraphs = bookJson.optInt("totalParagraphsClaimed", 0),

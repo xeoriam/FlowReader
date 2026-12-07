@@ -103,7 +103,7 @@ class EspeakNgPhonemizer(
         get() = if (nativeReady) {
             null
         } else {
-            "神经语音缺少发音前端（espeak-ng 未打包）· 试听与朗读暂用系统语音"
+            "神经语音发音前端不可用（espeak-ng 初始化失败）· 试听与朗读暂用系统语音"
         }
 
     @Volatile

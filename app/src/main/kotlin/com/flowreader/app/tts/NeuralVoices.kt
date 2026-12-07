@@ -4,14 +4,16 @@ package com.flowreader.app.tts
  * Phase-2 neural voices — Kokoro-82M (English) + Piper zh_CN-huayan-medium
  * (Chinese). The download itself is real (see [EngineDownloader]); the
  * ONNX inference half is implemented too ([KokoroSynthesizer],
- * [PiperSynthesizer] — sessions, style vectors, chunking, playback).
- * What is still missing is the *phonemizer*: both models read phonemes,
- * and the only frontend that produces them is espeak-ng
- * (`phoneme_type: "espeak"`, espeak voice `cmn` for Piper, `en-us` for
- * Kokoro), which needs a native `libespeak-ng.so` + `espeak-ng-data`
- * that is not bundled yet (see [Phonemizer]). Until it lands, downloaded
- * models are verified and cached on-device but trials and narration still
- * use the system voice — stated honestly in the Voice panel, never faked.
+ * [PiperSynthesizer] — sessions, style vectors, chunking, playback),
+ * and the phonemizer is bundled: espeak-ng 1.52.0 ships as
+ * `libespeak-ng.so` per ABI in `app/src/main/jniLibs/` plus the
+ * `espeak-ng-data` assets (see [Phonemizer]). The remaining gate for
+ * end-to-end neural speech is a real-device test: a downloaded model
+ * has not actually spoken on a phone yet (see
+ * [SYNTHESIS_RUNTIME_AVAILABLE]). Until that test passes, the Voice
+ * panel must keep showing the honest live state (via
+ * [NeuralTtsEngine.neuralReady]) and never report a neural engine as
+ * ready while it is false.
  *
  * Model files (verified reachable 2026-12-07; sizes / SHA-256 are the
  * HuggingFace LFS hashes from the repo API):
@@ -129,21 +131,25 @@ object NeuralVoices {
     const val ONNX_RUNTIME_AVAILABLE: Boolean = true
 
     /**
-     * espeak-ng phonemizer (the G2P frontend both models need) is NOT
-     * bundled yet — see [Phonemizer]. One native library unblocks both
-     * Kokoro and Piper.
+     * espeak-ng phonemizer (the G2P frontend both models need) IS
+     * bundled in this build — see [Phonemizer]: `libespeak-ng.so`
+     * 1.52.0 per ABI + `espeak-ng-data` assets. The runtime gate is
+     * still [EspeakNgPhonemizer.isAvailable] (library load + data
+     * unpack + native init must all succeed on the device); this flag
+     * only records that the pieces ship in the APK.
      */
-    const val PHONEMIZER_AVAILABLE: Boolean = false
+    const val PHONEMIZER_AVAILABLE: Boolean = true
 
     /**
-     * Honest capability flag: end-to-end in-app neural *speech* is NOT
-     * available in this build — the ONNX runtime is present, but without
-     * the espeak-ng phonemizer no text can be turned into the phonemes
-     * either model reads, so trials and narration still use the system
-     * voice (see [NeuralTtsEngine]). The Voice panel must keep showing
-     * this, and never report a neural engine as ready while this is
-     * false. Flip to true only when [PHONEMIZER_AVAILABLE] is true and
-     * a downloaded model has actually spoken on a real device.
+     * Honest capability flag: end-to-end in-app neural *speech* has NOT
+     * been verified speaking on a real device yet — the ONNX runtime is
+     * present, the espeak-ng phonemizer is bundled, and the
+     * ReaderTts → NeuralTtsEngine → synthesizer wiring is complete, but
+     * no downloaded model has actually produced audible speech on a
+     * phone. Flip to true only after that real-device test passes. The
+     * Voice panel must keep showing the live state (via
+     * [NeuralTtsEngine.neuralReady]) and never report a neural engine
+     * as ready while that is false.
      */
     const val SYNTHESIS_RUNTIME_AVAILABLE: Boolean = false
 

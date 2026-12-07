@@ -1,6 +1,7 @@
 package com.flowreader.app.ui.reader
 
 import android.content.res.Configuration
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -54,15 +55,21 @@ import com.flowreader.app.ui.theme.InkText
 import com.flowreader.app.ui.theme.LineColor
 import com.flowreader.app.ui.theme.OrangeAccent
 import com.flowreader.app.ui.theme.toFontFamily
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Minimal mode (§1.4): a single horizontally scrolling line of text.
- * Focus unit anchored at 38% of viewport width; edge fade; bottom progress bar.
- * The scroll follows [ReaderState.unitIndex], which the ViewModel drives from
- * ONE clock — the spoken position (TTS onRangeStart) when TTS is on, the
- * timer stepper otherwise — so the pill below can never sit ahead of the
- * voice (#4). The scroll itself is animated (animateScrollTo), never a jump.
+ * Focus unit anchored at the CENTRE (50%) of viewport width (v1.2 #5 —
+ * was 38%, which let the marker drift behind the spoken word); edge fade;
+ * bottom progress bar. The scroll follows [ReaderState.unitIndex], which
+ * the ViewModel drives from ONE clock — the spoken position (TTS
+ * onRangeStart) when TTS is on, the timer stepper otherwise — so the pill
+ * below can never sit ahead of the voice (#4). The scroll itself is a fast
+ * (150 ms) animation for small steps and an instant snap when it has fallen
+ * far behind the target (fast speech, or a jump): re-starting a slow
+ * animation on every unit change never caught up, which is what left the
+ * marker lagging behind the text.
  * Width estimation: CJK char ≈ 1.0 em, Latin char ≈ 0.5 em (approximation —
  * exact per-unit measurement would need onGloballyPositioned per unit).
  */
@@ -118,9 +125,24 @@ fun MinimalStage(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val viewportW = with(density) { maxWidth.toPx() }
         val fadeWidth = maxWidth * 0.07f
+        // Centre the CURRENT unit: scroll so the middle of the unit being
+        // read sits at 50% of the viewport width — neither ahead nor
+        // behind the voice. The LaunchedEffect re-runs on every unit
+        // change, so the pill is re-centred on each spoken word/character.
         LaunchedEffect(state.paraIndex, state.unitIndex, viewportW) {
-            val target = (cumWidth[state.paraIndex to state.unitIndex] ?: 0f) - viewportW * 0.38f
-            scrollState.animateScrollTo(target.coerceAtLeast(0f).roundToInt())
+            val start = cumWidth[state.paraIndex to state.unitIndex] ?: 0f
+            val current = flat.firstOrNull { it.first == state.paraIndex && it.second == state.unitIndex }?.third
+            val halfW = if (current != null) unitWidthPx(current) / 2f else 0f
+            val target = (start + halfW - viewportW * 0.5f).coerceAtLeast(0f).roundToInt()
+            // Catch-up snap: if the scroll is far behind the target (fast
+            // speech, or a jump), snap instantly instead of chasing with an
+            // animation that restarts on every unit and never catches up.
+            // Small steps animate quickly (150 ms) so the line still glides.
+            if (abs(target - scrollState.value) > viewportW * 0.25f) {
+                scrollState.scrollTo(target)
+            } else {
+                scrollState.animateScrollTo(target, animationSpec = tween(150))
+            }
         }
         Column(Modifier.fillMaxSize()) {
             Box(

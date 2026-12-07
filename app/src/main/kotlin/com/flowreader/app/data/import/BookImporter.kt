@@ -3,6 +3,7 @@ package com.flowreader.app.data.import
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.flowreader.app.CrashContext
 import com.flowreader.app.data.local.BookRepository
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -82,6 +83,7 @@ class BookImporter(
      */
     suspend fun importDocument(uri: Uri): ImportResult = withContext(Dispatchers.IO) {
         val displayName = resolveDisplayName(uri)
+        CrashContext.note("import: start ${displayName ?: "?"}")
         val extension = displayName?.substringAfterLast('.', "")?.lowercase().orEmpty()
         // getType() can throw (e.g. SecurityException when the SAF grant
         // was revoked); a missing MIME type just falls back to the extension.
@@ -117,7 +119,19 @@ class BookImporter(
         if (parsed.totalParagraphs == 0 && parsed.chapters.all { it.blocks.isEmpty() }) {
             throw ImportException(ImportFailure.EMPTY)
         }
-        val bookId = repository.saveImportedBook(parsed)
+        // The persist step used to throw raw (a Room failure mid-import) —
+        // HomeScreen catches only ImportException, so the raw throw escaped
+        // its coroutine and killed the app with no message. Map it to
+        // IO_ERROR so the user gets "导入失败：无法读取文件" instead.
+        val bookId = try {
+            repository.saveImportedBook(parsed)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CrashContext.note("import: save failed ${e.javaClass.simpleName}")
+            throw ImportException(ImportFailure.IO_ERROR, e)
+        }
+        CrashContext.note("import: saved $bookId (${parsed.chapters.size} ch)")
         ImportResult(
             bookId = bookId,
             title = parsed.title,

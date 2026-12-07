@@ -14,8 +14,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 
 /**
@@ -45,11 +47,21 @@ class BookRepository(
     /**
      * The active book: `last_book_id` from DataStore when set, else the
      * sample book if present, else the most recently imported book.
+     *
+     * v1.2 #3 root cause (second half): the old flow emitted `flowOf(null)`
+     * whenever `last_book_id` was unset — and nothing ever sets it to the
+     * sample book (the seeder only inserts the row), so on a fresh install
+     * the live flow never produced the sample book even though
+     * [getActiveBook] fell back to it. It also emitted null (ignored by
+     * AppState, leaving a stale book on screen) when the stored id pointed
+     * at a deleted row. Both cases now fall through to [fallbackBookFlow],
+     * matching [getActiveBook]'s fallback, so the live flow and the
+     * one-shot read can no longer disagree.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeActiveBook(): Flow<BookWithChapters?> =
         settingsStore.lastBookId.flatMapLatest { lastId ->
-            if (lastId != null) {
+            val primary: Flow<BookWithChapters?> = if (lastId != null) {
                 combine(
                     bookDao.observeBook(lastId),
                     chapterDao.observeChaptersForBook(lastId),
@@ -59,7 +71,35 @@ class BookRepository(
             } else {
                 flowOf(null)
             }
+            // A null primary (no id stored, or the stored book is gone)
+            // falls back to the sample / most-recent book instead of
+            // emitting null and stranding the UI on a stale book.
+            primary.flatMapLatest { bwc ->
+                bwc?.let { flowOf(it) } ?: fallbackBookFlow()
+            }
         }
+
+    /**
+     * Fallback active book as a flow: the sample book first, else the most
+     * recently imported book ([BookDao.getFallbackBook] ordering). Reads
+     * the fallback id once, then observes that book's rows so later edits
+     * still re-emit. A DB failure yields null, never a crash.
+     */
+    private fun fallbackBookFlow(): Flow<BookWithChapters?> = flow {
+        val fallback = runCatching { bookDao.getFallbackBook() }.getOrNull()
+        if (fallback == null) {
+            emit(null)
+            return@flow
+        }
+        emitAll(
+            combine(
+                bookDao.observeBook(fallback.id),
+                chapterDao.observeChaptersForBook(fallback.id),
+            ) { book, chapters ->
+                book?.let { BookWithChapters(it, chapters) }
+            },
+        )
+    }
 
     suspend fun getActiveBook(): BookWithChapters? {
         // A DB / DataStore failure (or a read racing the first-launch seed)
@@ -80,10 +120,165 @@ class BookRepository(
         }
     }
 
-    suspend fun getBookWithChapters(bookId: String): BookWithChapters? =
-        chapterDao.getBookWithChapters(bookId)
+    suspend fun getBookWithChapters(bookId: String): BookWithChapters? {
+        // A blank id or a DB failure is "no such book", never a crash.
+        if (bookId.isBlank()) return null
+        return try {
+            chapterDao.getBookWithChapters(bookId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "getBookWithChapters failed for $bookId", e)
+            null
+        }
+    }
 
-    suspend fun countBooks(): Int = bookDao.countBooks()
+    suspend fun countBooks(): Int = runCatching { bookDao.countBooks() }
+        .onFailure { Log.w(TAG, "countBooks failed; reporting 0", it) }
+        .getOrDefault(0)
+
+    // -- Bookshelf (v1.2 #4) ------------------------------------------------
+
+    /**
+     * One row of the bookshelf: the book, how many chapters it has, and
+     * whole-book reading progress (0..1) from its saved [ProgressEntity].
+     * [hasProgress] distinguishes "never opened" from "opened at 0%".
+     */
+    data class BookSummary(
+        val book: BookEntity,
+        val chapterCount: Int,
+        val progressFrac: Float,
+        val hasProgress: Boolean,
+        /** Saved reading position (0-based chapter / paragraph), null when never opened. */
+        val progressChapterIndex: Int?,
+        val progressParaIndex: Int?,
+    )
+
+    /**
+     * All books (imported + sample) with per-book progress, for the
+     * bookshelf. Each book's chapters + progress are observed, so an
+     * import, a delete, or a reading session re-emits the list. A bad row
+     * for one book degrades to that book being skipped, never a crash or
+     * an empty shelf.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeAllBooks(): Flow<List<BookSummary>> =
+        bookDao.observeAllBooks().flatMapLatest { books ->
+            if (books.isEmpty()) return@flatMapLatest flowOf(emptyList())
+            combine(
+                books.map { entity ->
+                    combine(
+                        chapterDao.observeChaptersForBook(entity.id),
+                        progressDao.observeProgress(entity.id),
+                    ) { chapters, progress ->
+                        runCatching { toSummary(entity, chapters, progress) }.getOrNull()
+                    }
+                },
+            ) { summaries -> summaries.filterNotNull() }
+        }
+
+    private fun toSummary(
+        entity: BookEntity,
+        chapters: List<ChapterEntity>,
+        progress: ProgressEntity?,
+    ): BookSummary = BookSummary(
+        book = entity,
+        chapterCount = chapters.size.coerceAtLeast(0),
+        progressFrac = progressFraction(chapters, progress),
+        hasProgress = progress != null,
+        progressChapterIndex = progress?.chapterIndex?.coerceAtLeast(0),
+        progressParaIndex = progress?.paraIndex?.coerceAtLeast(0),
+    )
+
+    /**
+     * Whole-book progress 0..1: paragraphs in chapters before the saved
+     * chapter + paragraphs read in it, over all readable (non-chart)
+     * paragraphs. Out-of-range saved indices are clamped; a corrupt
+     * chapter's blocks count as 0 paragraphs ([blocksFromJson] already
+     * yields an empty list for bad JSON). Never throws.
+     */
+    private fun progressFraction(
+        chapters: List<ChapterEntity>,
+        progress: ProgressEntity?,
+    ): Float {
+        if (progress == null || chapters.isEmpty()) return 0f
+        return try {
+            val counts = chapters.map { ch ->
+                blocksFromJson(ch.blocksJson).count { !it.isChart }.coerceAtLeast(0)
+            }
+            val total = counts.sum().coerceAtLeast(1)
+            val idx = progress.chapterIndex.coerceIn(0, counts.size - 1)
+            val before = counts.take(idx).sum()
+            val inChapter = (progress.paraIndex + 1)
+                .coerceIn(0, counts[idx].coerceAtLeast(1))
+            val done = (before + inChapter).coerceIn(0, total)
+            (done.toFloat() / total).coerceIn(0f, 1f)
+        } catch (e: Exception) {
+            Log.w(TAG, "progressFraction failed", e)
+            0f
+        }
+    }
+
+    /**
+     * Make [bookId] the active book (bookshelf tap-to-open). Returns false
+     * for a blank/unknown id or a write failure — the caller keeps the
+     * previous active book instead of crashing.
+     */
+    suspend fun setActiveBook(bookId: String): Boolean {
+        if (bookId.isBlank()) return false
+        return try {
+            val entity = bookDao.getBook(bookId) ?: return false
+            settingsStore.setLastBookId(entity.id)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "setActiveBook failed for $bookId", e)
+            false
+        }
+    }
+
+    /**
+     * Delete an imported book and its chapters, review nodes and bookmarks.
+     * The sample book is never deletable (returns false). When the deleted
+     * book was the active one, the active book moves to the fallback
+     * (sample, else most recent import) so Home never points at a deleted
+     * row; when no book remains, the active id is cleared. History and
+     * progress rows have no per-book delete — they are keyed by bookId and
+     * invisible once the book is gone, and stale history is pruned. One
+     * failed sub-delete must not abort the rest. Returns false on failure.
+     */
+    suspend fun deleteBook(bookId: String): Boolean {
+        if (bookId.isBlank()) return false
+        return try {
+            val entity = bookDao.getBook(bookId) ?: return false
+            if (!entity.isImported) return false
+            runCatching { nodeDao.deleteNodesForBook(bookId) }
+                .onFailure { Log.w(TAG, "deleteBook: nodes failed for $bookId", it) }
+            runCatching { chapterDao.deleteChaptersForBook(bookId) }
+                .onFailure { Log.w(TAG, "deleteBook: chapters failed for $bookId", it) }
+            runCatching {
+                bookmarkDao.getBookmarks(bookId).forEach { bookmarkDao.deleteBookmark(it.id) }
+            }.onFailure { Log.w(TAG, "deleteBook: bookmarks failed for $bookId", it) }
+            runCatching { historyDao.pruneToSix() }
+                .onFailure { Log.w(TAG, "deleteBook: history prune failed", it) }
+            bookDao.deleteBook(bookId)
+            // Read the active id defensively: a DataStore failure here
+            // must not report the (already completed) delete as failed.
+            val lastId = runCatching { settingsStore.lastBookId.first() }.getOrNull()
+            if (lastId == bookId) {
+                val fallback = runCatching { bookDao.getFallbackBook() }.getOrNull()
+                runCatching { settingsStore.setLastBookId(fallback?.id) }
+                    .onFailure { Log.w(TAG, "deleteBook: could not switch active book", it) }
+            }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "deleteBook failed for $bookId", e)
+            false
+        }
+    }
 
     /**
      * Persist an imported [ParsedBook] as the new active book. History and
@@ -93,42 +288,49 @@ class BookRepository(
     suspend fun saveImportedBook(parsed: ParsedBook): String {
         val bookId = "imported-" + UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
+        // A blank title or a negative/duplicate chapter index in parsed
+        // input must not produce a broken row: fall back to a generic
+        // title and coerce indices to 0.. (the importer already rejects
+        // empty documents, this is belt-and-braces for bad parses).
+        val title = parsed.title.ifBlank { "Imported book" }
         val book = BookEntity(
             id = bookId,
-            title = parsed.title,
+            title = title,
             editor = null,
             partLabel = null,
-            totalParagraphs = parsed.totalParagraphs,
-            totalChars = parsed.totalChars,
-            totalChaptersClaimed = parsed.chapters.size,
+            totalParagraphs = parsed.totalParagraphs.coerceAtLeast(0),
+            totalChars = parsed.totalChars.coerceAtLeast(0),
+            totalChaptersClaimed = parsed.chapters.size.coerceAtLeast(0),
             isImported = true,
             importedAt = now,
         )
         val chapters = parsed.chapters.map { chapter ->
+            val index = chapter.index.coerceAtLeast(0)
             ChapterEntity(
-                id = "$bookId-ch${chapter.index}",
+                id = "$bookId-ch$index",
                 bookId = bookId,
-                index = chapter.index,
+                index = index,
                 titleZh = chapter.titleZh,
                 titleEn = chapter.titleEn,
                 shortZh = chapter.titleZh,
                 shortEn = chapter.titleEn,
-                paragraphsClaimed = chapter.paragraphCount,
+                paragraphsClaimed = chapter.paragraphCount.coerceAtLeast(0),
                 blocksJson = blocksToJson(chapter.blocks.mapIndexed { blockIndex, block ->
-                    toStoredBlock(bookId, chapter.index, blockIndex, block)
+                    toStoredBlock(bookId, index, blockIndex, block)
                 }),
             )
         }
         val nodes = parsed.chapters.flatMap { chapter ->
+            val index = chapter.index.coerceAtLeast(0)
             chapter.blocks.mapIndexedNotNull { blockIndex, block ->
                 val nodeName = when (block) {
                     is ParsedBlock.Chart -> block.nodeName
                     is ParsedBlock.Paragraph -> block.nodeName
                 } ?: return@mapIndexedNotNull null
                 ReviewNodeEntity(
-                    id = "$bookId-ch${chapter.index}-n$blockIndex",
-                    chapterId = "$bookId-ch${chapter.index}",
-                    blockId = blockId(bookId, chapter.index, blockIndex),
+                    id = "$bookId-ch$index-n$blockIndex",
+                    chapterId = "$bookId-ch$index",
+                    blockId = blockId(bookId, index, blockIndex),
                     originalName = nodeName,
                     name = nodeName,
                     deleted = false,
@@ -182,9 +384,9 @@ class BookRepository(
     suspend fun getNodesForChapter(chapterId: String): List<ReviewNodeEntity> =
         nodeDao.getNodesForChapter(chapterId)
 
-    /** Rename on commit = instant save (spec §1.3). Blank names are ignored. */
+    /** Rename on commit = instant save (spec §1.3). Blank names or ids are ignored. */
     suspend fun renameNode(nodeId: String, name: String) {
-        if (name.isBlank()) return
+        if (nodeId.isBlank() || name.isBlank()) return
         try {
             nodeDao.renameNode(nodeId, name.trim())
         } catch (e: CancellationException) {
@@ -196,6 +398,7 @@ class BookRepository(
 
     /** Soft-delete; the row stays greyed-out with a Restore button. */
     suspend fun deleteNode(nodeId: String) {
+        if (nodeId.isBlank()) return
         try {
             nodeDao.setNodeDeleted(nodeId, true)
         } catch (e: CancellationException) {
@@ -206,6 +409,7 @@ class BookRepository(
     }
 
     suspend fun restoreNode(nodeId: String) {
+        if (nodeId.isBlank()) return
         try {
             nodeDao.setNodeDeleted(nodeId, false)
         } catch (e: CancellationException) {
@@ -405,89 +609,135 @@ class BookRepository(
      */
     suspend fun mapToUiBook(bwc: BookWithChapters): Book {
         val entity = bwc.book
-        val blocksByChapter: List<List<ContentBlock>> =
-            bwc.chapters.map { ch -> mapBlocks(blocksFromJson(ch.blocksJson)) }
-        val nodesByChapter: List<List<ReviewNode>> =
-            bwc.chapters.mapIndexed { i, ch ->
-                nodeDao.getNodesForChapter(ch.id)
-                    .mapNotNull { e -> mapNode(e, blocksByChapter[i]) }
+        // Hardening (v1.2 crash work): one bad chapter row, one corrupt
+        // blocks JSON, or one failed node read must not kill the whole
+        // book — that chapter is skipped (or mapped with empty blocks /
+        // nodes) and the rest still renders. A catastrophic failure
+        // returns a shell book (title + no chapters) instead of throwing
+        // into the UI collector.
+        return try {
+            val chapters = bwc.chapters
+            val blocksByChapter: List<List<ContentBlock>> =
+                chapters.map { ch ->
+                    runCatching { mapBlocks(blocksFromJson(ch.blocksJson)) }
+                        .getOrDefault(emptyList())
+                }
+            val nodesByChapter: List<List<ReviewNode>> =
+                chapters.mapIndexed { i, ch ->
+                    runCatching {
+                        nodeDao.getNodesForChapter(ch.id)
+                            .mapNotNull { e -> mapNode(e, blocksByChapter.getOrNull(i).orEmpty()) }
+                    }.getOrDefault(emptyList())
+                }
+            val mappedChapters = chapters.mapIndexedNotNull { position, ch ->
+                runCatching {
+                    val blocks = blocksByChapter.getOrNull(position).orEmpty()
+                    val number = (ch.index + 1).coerceAtLeast(1)
+                    val hasContent = blocks.isNotEmpty()
+                    val nextWithContent = (position + 1 until chapters.size)
+                        .firstOrNull { i -> blocksByChapter.getOrNull(i)?.isNotEmpty() == true }
+                        ?.let { chapters[it] }
+                    Chapter(
+                        id = ch.id,
+                        bookId = ch.bookId,
+                        index = ch.index.coerceAtLeast(0),
+                        number = number,
+                        titleZh = ch.titleZh,
+                        titleEn = ch.titleEn,
+                        shortZh = ch.shortZh,
+                        shortEn = ch.shortEn,
+                        headingEn = ch.titleEn.removePrefix("Chapter $number: "),
+                        paragraphsClaimed = ch.paragraphsClaimed?.coerceAtLeast(0),
+                        hasSampleContent = hasContent,
+                        inPreview = hasContent,
+                        blocks = blocks,
+                        nodes = nodesByChapter.getOrNull(position).orEmpty(),
+                        endCardHeadingZh = ch.endCardHeadingZh,
+                        endCardHeadingEn = ch.endCardHeadingEn,
+                        endCardNextLineZh = ch.endCardNextLineZh?.let { dedupeDoubledTitle(it) }
+                            ?: nextWithContent?.let { nextLineZh(it) },
+                        endCardNextLineEn = ch.endCardNextLineEn?.let { dedupeDoubledTitle(it) }
+                            ?: nextWithContent?.let { nextLineEn(it) },
+                    )
+                }.getOrNull()
             }
-        val chapters = bwc.chapters.mapIndexed { position, ch ->
-            val blocks = blocksByChapter[position]
-            val number = ch.index + 1
-            val hasContent = blocks.isNotEmpty()
-            val nextWithContent = (position + 1 until bwc.chapters.size)
-                .firstOrNull { i -> blocksByChapter[i].isNotEmpty() }
-                ?.let { bwc.chapters[it] }
-            Chapter(
-                id = ch.id,
-                bookId = ch.bookId,
-                index = ch.index,
-                number = number,
-                titleZh = ch.titleZh,
-                titleEn = ch.titleEn,
-                shortZh = ch.shortZh,
-                shortEn = ch.shortEn,
-                headingEn = ch.titleEn.removePrefix("Chapter $number: "),
-                paragraphsClaimed = ch.paragraphsClaimed,
-                hasSampleContent = hasContent,
-                inPreview = hasContent,
-                blocks = blocks,
-                nodes = nodesByChapter[position],
-                endCardHeadingZh = ch.endCardHeadingZh,
-                endCardHeadingEn = ch.endCardHeadingEn,
-                endCardNextLineZh = ch.endCardNextLineZh?.let { dedupeDoubledTitle(it) }
-                    ?: nextWithContent?.let { nextLineZh(it) },
-                endCardNextLineEn = ch.endCardNextLineEn?.let { dedupeDoubledTitle(it) }
-                    ?: nextWithContent?.let { nextLineEn(it) },
+            Book(
+                id = entity.id,
+                title = entity.title,
+                titleEn = entity.title,
+                editor = entity.editor,
+                partLabel = entity.partLabel,
+                totalParagraphs = entity.totalParagraphs.coerceAtLeast(0),
+                totalChars = entity.totalChars.coerceAtLeast(0),
+                chapters = mappedChapters,
+                isImported = entity.isImported,
+                importedAt = entity.importedAt,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "mapToUiBook failed for ${entity.id}; returning shell book", e)
+            Book(
+                id = entity.id,
+                title = entity.title,
+                titleEn = entity.title,
+                editor = entity.editor,
+                partLabel = entity.partLabel,
+                totalParagraphs = entity.totalParagraphs.coerceAtLeast(0),
+                totalChars = entity.totalChars.coerceAtLeast(0),
+                chapters = emptyList(),
+                isImported = entity.isImported,
+                importedAt = entity.importedAt,
             )
         }
-        return Book(
-            id = entity.id,
-            title = entity.title,
-            titleEn = entity.title,
-            editor = entity.editor,
-            partLabel = entity.partLabel,
-            totalParagraphs = entity.totalParagraphs,
-            totalChars = entity.totalChars,
-            chapters = chapters,
-            isImported = entity.isImported,
-            importedAt = entity.importedAt,
-        )
     }
 
-    /** [StoredBlock] → UI [ContentBlock]; flowIndex counts every block, paraIndex paragraphs only. */
+    /**
+     * [StoredBlock] → UI [ContentBlock]; flowIndex counts every block,
+     * paraIndex paragraphs only. A block with a blank id is skipped (a
+     * node can never resolve to it, and a blank id would break the
+     * reader's block lookup); a single bad block never aborts the chapter.
+     */
     private fun mapBlocks(stored: List<StoredBlock>): List<ContentBlock> {
         val blocks = ArrayList<ContentBlock>(stored.size)
         var paraIdx = 0
         for ((flowIdx, s) in stored.withIndex()) {
-            if (s.isChart) {
-                blocks += ContentBlock.Chart(
-                    id = s.id,
-                    flowIndex = flowIdx,
-                    tag = "Chart node",
-                    headers = s.headers,
-                    rows = s.rows,
-                    caption = s.caption.orEmpty(),
-                    nodeName = s.nodeName,
-                )
-            } else {
-                blocks += ContentBlock.Paragraph(
-                    id = s.id,
-                    flowIndex = flowIdx,
-                    paraIndex = paraIdx++,
-                    text = s.text.orEmpty(),
-                    keyPhrases = s.keyPhrases,
-                    enNote = s.enNote,
-                    nodeName = s.nodeName,
-                )
-            }
+            if (s.id.isBlank()) continue
+            runCatching {
+                if (s.isChart) {
+                    blocks += ContentBlock.Chart(
+                        id = s.id,
+                        flowIndex = flowIdx,
+                        tag = "Chart node",
+                        headers = s.headers,
+                        rows = s.rows,
+                        caption = s.caption.orEmpty(),
+                        nodeName = s.nodeName,
+                    )
+                } else {
+                    blocks += ContentBlock.Paragraph(
+                        id = s.id,
+                        flowIndex = flowIdx,
+                        paraIndex = paraIdx++,
+                        text = s.text.orEmpty(),
+                        keyPhrases = s.keyPhrases,
+                        enNote = s.enNote,
+                        nodeName = s.nodeName,
+                    )
+                }
+            }.onFailure { Log.w(TAG, "mapBlocks: skipping bad block at flow $flowIdx", it) }
         }
         return blocks
     }
 
-    /** [ReviewNodeEntity] → UI [ReviewNode], resolving jump indices from its block. */
-    private fun mapNode(e: ReviewNodeEntity, blocks: List<ContentBlock>): ReviewNode {
+    /**
+     * [ReviewNodeEntity] → UI [ReviewNode], resolving jump indices from
+     * its block. Returns null for a row with a blank id / chapterId /
+     * blockId (the caller drops it) instead of surfacing a broken node;
+     * a missing block falls back to flow 0 / para null.
+     */
+    private fun mapNode(e: ReviewNodeEntity, blocks: List<ContentBlock>): ReviewNode? {
+        if (e.id.isBlank() || e.chapterId.isBlank() || e.blockId.isBlank()) return null
         val target = blocks.firstOrNull { block ->
             when (block) {
                 is ContentBlock.Paragraph -> block.id == e.blockId

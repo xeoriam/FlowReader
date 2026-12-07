@@ -33,6 +33,15 @@ class DocxParseException(message: String, cause: Throwable? = null) : Exception(
 object DocxParser {
     private const val DOCUMENT_ENTRY = "word/document.xml"
 
+    /**
+     * Sanity cap on parsed elements: a .docx with more than this many
+     * paragraphs/tables is either corrupt or hostile, and growing the list
+     * without bound ends in an OutOfMemoryError mid-import. Real books are
+     * far below this (a 300-page book is ~10–20k paragraphs). Hitting the
+     * cap fails the import with a clear reason instead of killing the app.
+     */
+    private const val MAX_ELEMENTS = 200_000
+
     /** Heading styles (Word `w:pStyle` values) that mark a chapter heading. */
     private val HEADING_STYLES = setOf("Heading1", "Heading2", "Heading3", "heading 1", "heading 2", "heading 3")
 
@@ -122,6 +131,9 @@ object DocxParser {
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
+            if (out.size > MAX_ELEMENTS) {
+                throw DocxParseException("DOCX has too many paragraphs/tables (over $MAX_ELEMENTS) to import safely")
+            }
             when (event) {
                 XmlPullParser.START_TAG -> {
                     when (localName(parser.name)) {

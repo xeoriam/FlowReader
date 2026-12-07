@@ -1,5 +1,6 @@
 package com.flowreader.app.ui.reader
 
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -17,9 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -66,6 +64,7 @@ import com.flowreader.app.data.model.minutes
 import com.flowreader.app.data.store.TtsLangMode
 import com.flowreader.app.tts.DetectedLanguage
 import com.flowreader.app.tts.EngineDownloader
+import com.flowreader.app.tts.ReaderTts
 import com.flowreader.app.ui.AppState
 import com.flowreader.app.ui.FontChoice
 import com.flowreader.app.ui.I18n
@@ -180,48 +179,28 @@ fun SoundPanel(lang: String) {
             )
         }
         Spacer(Modifier.height(8.dp))
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(4),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.height(190.dp),
-        ) {
-            items(AMBIENCE_TRACKS) { track ->
-                val on = active.contains(track.id)
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (on) SoftBackground else Surface2)
-                        .border(
-                            1.dp,
-                            if (on) OrangeAccent else LineColor,
-                            RoundedCornerShape(14.dp),
+        // v1.2 #6: static 3×4 rows sized to their content — the old
+        // LazyVerticalGrid had a fixed 190 dp height inside the 460 dp
+        // sheet, which both clipped the third row (~216 dp of tiles) and
+        // left a large blank area below the tiles. Rows size to the
+        // tallest tile, so the panel now ends right after the hint.
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            AMBIENCE_TRACKS.chunked(4).forEach { rowTracks ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    rowTracks.forEach { track ->
+                        AmbienceTile(
+                            track = track,
+                            on = active.contains(track.id),
+                            lang = lang,
+                            modifier = Modifier.weight(1f),
+                            onToggle = {
+                                AppState.toggleAmbience(track.id)
+                                val n = AppState.ambienceActive.value.size
+                                if (n == 0) AppState.toast("toast.ambience.off")
+                                else AppState.toast("toast.ambience.n", lang, n)
+                            },
                         )
-                        .uiClick {
-                            AppState.toggleAmbience(track.id)
-                            val n = AppState.ambienceActive.value.size
-                            if (n == 0) AppState.toast("toast.ambience.off")
-                            else AppState.toast("toast.ambience.n", lang, n)
-                        }
-                        .padding(vertical = 9.dp, horizontal = 2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(
-                        imageVector = track.icon,
-                        contentDescription = null,
-                        tint = if (on) AccentInk else InkText,
-                        modifier = Modifier.size(23.dp),
-                    )
-                    Text(
-                        text = if (lang == "en") track.en else track.zh,
-                        fontSize = 11.sp, fontWeight = FontWeight.W600,
-                        color = if (on) AccentInk else InkText,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = I18n.t("pn.sound.real", lang),
-                        fontSize = 9.sp, color = Ink3, textAlign = TextAlign.Center,
-                    )
+                    }
                 }
             }
         }
@@ -229,15 +208,61 @@ fun SoundPanel(lang: String) {
     }
 }
 
+/** One ambience tile: icon + name + "real recording" note. */
+@Composable
+private fun AmbienceTile(
+    track: AmbienceTrack,
+    on: Boolean,
+    lang: String,
+    modifier: Modifier = Modifier,
+    onToggle: () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (on) SoftBackground else Surface2)
+            .border(
+                1.dp,
+                if (on) OrangeAccent else LineColor,
+                RoundedCornerShape(14.dp),
+            )
+            .uiClick { onToggle() }
+            .padding(vertical = 9.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = track.icon,
+            contentDescription = null,
+            tint = if (on) AccentInk else InkText,
+            modifier = Modifier.size(23.dp),
+        )
+        Text(
+            text = if (lang == "en") track.en else track.zh,
+            fontSize = 11.sp, fontWeight = FontWeight.W600,
+            color = if (on) AccentInk else InkText,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = I18n.t("pn.sound.real", lang),
+            fontSize = 9.sp, color = Ink3, textAlign = TextAlign.Center,
+        )
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Voice panel (§4.2). Acceptance #3: system TTS actually speaks (diagnosed
-// + fixed in ReaderTts) and the built-in Kokoro/Piper models really
-// download — progress, retry, SHA-256 verification — via EngineDownloader.
-// What is still honest work-in-progress: in-app neural *synthesis* needs
-// the ONNX Runtime dependency, which is not in this build yet (see
-// NeuralVoices.SYNTHESIS_RUNTIME_AVAILABLE); downloaded models are cached
-// and verified, but trials/narration still use the system voice until the
-// runtime lands. The panel says so — it never claims neural speech.
+// Voice panel (§4.2). Acceptance v1.2 §1: both model downloads sat at 0%
+// because huggingface.co is unreachable from the user's network — the
+// official URLs are correct (verified 2026-12-07), so the downloader now
+// shows a Connecting state, falls back to the hf-mirror.com mirror, and
+// aborts stalled attempts instead of sitting at 0% (see EngineDownloader).
+// System TTS init fails on this OPPO with code -1 (no engine
+// installed/enabled); the panel offers the fix path (system TTS settings
+// / install an engine) whenever that happens, in either engine branch.
+// Neural speech is the primary path: espeak-ng is bundled and the
+// ReaderTts → NeuralTtsEngine → Kokoro/Piper wiring is complete, so once
+// a model is downloaded the trial buttons and narration use on-device
+// neural synthesis first and only fall back to the system voice — the
+// panel shows the live neural state and never claims it before it is true.
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -252,6 +277,7 @@ fun VoicePanel(lang: String) {
     val diag by readerTts.diagnostics.collectAsStateWithLifecycle()
     val lastError by readerTts.lastError.collectAsStateWithLifecycle()
     val missingLang by readerTts.missingDataLanguage.collectAsStateWithLifecycle()
+    val ttsStatus by readerTts.status.collectAsStateWithLifecycle()
     val dlStates by downloader.states.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val uiSounds = rememberUiSounds()
@@ -261,8 +287,10 @@ fun VoicePanel(lang: String) {
         dlStates[EngineDownloader.EngineId.KOKORO_EN] ?: EngineDownloader.DownloadState.NotDownloaded
 
     // Trial buttons must speak synchronously from the tap (ReaderTts
-    // contract) — never deferred through a coroutine.
-    fun trySystemVoice(language: DetectedLanguage) {
+    // contract) — never deferred through a coroutine. The trial routes
+    // neural-first when a model is downloaded (builtin engine), and
+    // falls back to the system voice otherwise.
+    fun tryVoice(language: DetectedLanguage) {
         val ok = readerTts.speakTrial(language)
         if (!ok) {
             AppState.showToast(
@@ -292,7 +320,7 @@ fun VoicePanel(lang: String) {
             VoiceDownloadRow(
                 title = I18n.t("pn.zh.b", lang), sub = I18n.t("pn.zh.s", lang),
                 lang = lang, state = piperState,
-                onTry = { trySystemVoice(DetectedLanguage.CHINESE) },
+                onTry = { tryVoice(DetectedLanguage.CHINESE) },
                 onDownload = { downloader.startDownload(EngineDownloader.EngineId.PIPER_ZH) },
                 onRetry = { downloader.retryDownload(EngineDownloader.EngineId.PIPER_ZH) },
                 onCancel = { downloader.cancelDownload(EngineDownloader.EngineId.PIPER_ZH) },
@@ -302,7 +330,7 @@ fun VoicePanel(lang: String) {
             VoiceDownloadRow(
                 title = I18n.t("pn.en.b", lang), sub = I18n.t("pn.en.s", lang),
                 lang = lang, state = kokoroState,
-                onTry = { trySystemVoice(DetectedLanguage.ENGLISH) },
+                onTry = { tryVoice(DetectedLanguage.ENGLISH) },
                 onDownload = { downloader.startDownload(EngineDownloader.EngineId.KOKORO_EN) },
                 onRetry = { downloader.retryDownload(EngineDownloader.EngineId.KOKORO_EN) },
                 onCancel = { downloader.cancelDownload(EngineDownloader.EngineId.KOKORO_EN) },
@@ -320,22 +348,35 @@ fun VoicePanel(lang: String) {
                 },
             )
             Spacer(Modifier.height(8.dp))
+            // Live neural state (never a static claim): neural speech is
+            // the primary path once a model is downloaded and the
+            // espeak-ng phonemizer is up; otherwise the reason is shown.
+            val piperDownloaded = piperState is EngineDownloader.DownloadState.Downloaded
+            val kokoroDownloaded = kokoroState is EngineDownloader.DownloadState.Downloaded
+            val piperNeuralReady = piperDownloaded && readerTts.neuralReady(DetectedLanguage.CHINESE)
+            val kokoroNeuralReady = kokoroDownloaded && readerTts.neuralReady(DetectedLanguage.ENGLISH)
+            val neuralReasonLanguage =
+                if (piperDownloaded) DetectedLanguage.CHINESE else DetectedLanguage.ENGLISH
             StatusLine(
-                if (piperState is EngineDownloader.DownloadState.Downloaded ||
-                    kokoroState is EngineDownloader.DownloadState.Downloaded
-                ) {
-                    if (lang == "en") {
-                        "Model downloaded & verified on this device · the neural synthesis " +
-                            "runtime is not wired into this build yet, so trials and narration " +
-                            "still use the system voice for now"
+                when {
+                    piperNeuralReady || kokoroNeuralReady -> if (lang == "en") {
+                        "On-device neural voice ready · trials and narration use Kokoro/Piper synthesis"
                     } else {
-                        "模型已下载并校验（本机）· 神经合成运行库尚未接入本版本，试听与朗读暂用系统语音"
+                        "本机神经语音已就绪 · 试听与朗读使用本机 Kokoro/Piper 合成"
                     }
-                } else {
-                    if (lang == "en") {
-                        "Models download from HuggingFace and are verified (SHA-256) on-device"
+                    piperDownloaded || kokoroDownloaded -> if (lang == "en") {
+                        "Model downloaded & verified · " +
+                            (readerTts.neuralUnavailableReason(neuralReasonLanguage)
+                                ?: "neural voice unavailable for now")
                     } else {
-                        "模型从 HuggingFace 下载 · 下载后在本机校验（SHA-256）"
+                        "模型已下载并校验（本机）· " +
+                            (readerTts.neuralUnavailableReason(neuralReasonLanguage)
+                                ?: "神经语音暂不可用")
+                    }
+                    else -> if (lang == "en") {
+                        "Models download from HuggingFace (automatic mirror fallback if unreachable) and are verified (SHA-256) on-device"
+                    } else {
+                        "模型从 HuggingFace 下载（无法连接时自动尝试备用镜像）· 下载后在本机校验（SHA-256）"
                     }
                 },
             )
@@ -377,9 +418,54 @@ fun VoicePanel(lang: String) {
             }) {
                 Text(I18n.t("pn.try.sys", lang), fontSize = 12.sp)
             }
-            if (missingLang != null) {
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        }
+        // System-TTS fix path (acceptance v1.2 §1b): shown in BOTH engine
+        // branches. Init failure (OPPO code -1: no engine installed or
+        // disabled) and missing voice data both need an action, not just
+        // a diagnostics line. The "install engine" button tries the Play
+        // Store page first, then the web page, then falls back to a toast
+        // (OPPO China ROMs have no Play Store — system TTS settings is
+        // the path that always works there).
+        val ttsInitFailed = ttsStatus is ReaderTts.EngineStatus.Error
+        if (ttsInitFailed || missingLang != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = when {
+                    ttsInitFailed -> if (lang == "en") {
+                        "System voice failed to initialise — no TTS engine on this device (common on OPPO/ColorOS China ROMs: no engine pre-installed)"
+                    } else {
+                        "系统语音初始化失败 · 本机没有可用的语音引擎，或引擎被禁用（OPPO/ColorOS 国行机常见：未预装语音引擎）"
+                    }
+                    missingLang == DetectedLanguage.CHINESE -> if (lang == "en") {
+                        "No Chinese voice data installed for the system voice"
+                    } else {
+                        "没有中文语音数据：系统语音引擎未安装中文发音"
+                    }
+                    else -> if (lang == "en") {
+                        "No English voice data installed for the system voice"
+                    } else {
+                        "没有英文语音数据：系统语音引擎未安装英文发音"
+                    }
+                },
+                fontSize = 11.sp, color = OrangeAccent,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (ttsInitFailed) {
+                    Button(
+                        onClick = {
+                            uiSounds.playClick()
+                            openTtsEngineInstall(context, readerTts, lang)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = OrangeAccent),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            if (lang == "en") "Install voice engine" else "安装语音引擎",
+                            fontSize = 12.sp, color = Color.White,
+                        )
+                    }
+                } else {
                     Button(
                         onClick = {
                             uiSounds.playClick()
@@ -401,19 +487,19 @@ fun VoicePanel(lang: String) {
                             fontSize = 12.sp, color = Color.White,
                         )
                     }
-                    OutlinedButton(
-                        onClick = {
-                            uiSounds.playClick()
-                            val intent = readerTts.ttsSettingsIntent()
-                            runCatching { context.startActivity(intent) }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            if (lang == "en") "TTS settings" else "系统语音设置",
-                            fontSize = 12.sp,
-                        )
-                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        uiSounds.playClick()
+                        val intent = readerTts.ttsSettingsIntent()
+                        runCatching { context.startActivity(intent) }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        if (lang == "en") "TTS settings" else "系统语音设置",
+                        fontSize = 12.sp,
+                    )
                 }
             }
         }
@@ -451,17 +537,35 @@ fun VoicePanel(lang: String) {
         PanelHint(
             if (lang == "en") {
                 "Voices come from official open-source repos: Kokoro-82M (Apache 2.0) · " +
-                    "Piper zh_CN-huayan (MIT). Models download from HuggingFace and are " +
-                    "verified (SHA-256) on-device; the neural synthesis runtime is not " +
-                    "wired into this build yet, so trials and narration still use the " +
-                    "system voice after download. Speed follows the flow speed above."
+                    "Piper zh_CN-huayan (MIT). Models download from HuggingFace (with a " +
+                    "mirror fallback) and are verified (SHA-256) on-device; once downloaded, " +
+                    "trials and narration prefer on-device neural synthesis and fall back to " +
+                    "the system voice only when neural is unavailable. Speed follows the flow speed above."
             } else {
                 "语音来自官方开源仓库：Kokoro-82M（Apache 2.0）· Piper zh_CN-huayan（MIT）。" +
-                    "模型从 HuggingFace 下载并在本机校验（SHA-256）；神经合成运行库尚未接入本版本，" +
-                    "下载后试听与朗读暂用系统语音。语速跟随上方流动速度。"
+                    "模型从 HuggingFace 下载（无法连接时自动尝试备用镜像）并在本机校验（SHA-256）；" +
+                    "下载完成后试听与朗读优先使用本机神经语音，仅在神经语音不可用时回退系统语音。语速跟随上方流动速度。"
             },
         )
     }
+}
+
+/** Open the TTS-engine installer: Play Store page → web page → toast (no store on OPPO China ROMs). */
+private fun openTtsEngineInstall(context: Context, readerTts: ReaderTts, lang: String) {
+    val market = readerTts.ttsEngineInstallIntent()
+    if (market.resolveActivity(context.packageManager) != null) {
+        context.startActivity(market)
+        return
+    }
+    val web = readerTts.ttsEngineInstallWebIntent()
+    if (web.resolveActivity(context.packageManager) != null) {
+        context.startActivity(web)
+        return
+    }
+    AppState.showToast(
+        if (lang == "en") "No app store on this device — install/enable a TTS engine in system TTS settings"
+        else "本机没有应用商店 · 请在系统语音设置中安装或启用语音引擎",
+    )
 }
 
 /** One built-in engine row: title/sub + try/download + live progress / retry / delete. */
@@ -499,6 +603,11 @@ private fun VoiceDownloadRow(
                         colors = ButtonDefaults.buttonColors(containerColor = InkText),
                     ) { Text(I18n.t("btn.download", lang), fontSize = 12.sp, color = Color.White) }
                 }
+                is EngineDownloader.DownloadState.Connecting -> {
+                    OutlinedButton(onClick = { uiSounds.playClick(); onCancel() }) {
+                        Text(if (lang == "en") "Cancel" else "取消", fontSize = 12.sp)
+                    }
+                }
                 is EngineDownloader.DownloadState.Downloading -> {
                     OutlinedButton(onClick = { uiSounds.playClick(); onCancel() }) {
                         Text(if (lang == "en") "Cancel" else "取消", fontSize = 12.sp)
@@ -525,6 +634,19 @@ private fun VoiceDownloadRow(
             }
         }
         when (state) {
+            is EngineDownloader.DownloadState.Connecting -> {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = OrangeAccent,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = (if (lang == "en") "Connecting to " else "正在连接") +
+                        " ${state.sourceLabel}… · ${state.fileLabel}",
+                    fontSize = 11.sp, color = Ink2,
+                )
+            }
             is EngineDownloader.DownloadState.Downloading -> {
                 Spacer(Modifier.height(8.dp))
                 val fraction = if (state.bytesTotal > 0) {

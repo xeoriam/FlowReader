@@ -2,6 +2,8 @@ package com.flowreader.app
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.util.Log
 import androidx.room.Room
 import com.flowreader.app.audio.AmbiencePlayer
@@ -17,8 +19,10 @@ import com.flowreader.app.service.SleepTimer
 import com.flowreader.app.tts.ReaderTts
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,6 +69,11 @@ class FlowReaderApp : Application() {
  * chapter); the crash handler only ever *reads* them, so a stale or
  * missing value is harmless and just logs as "unknown". Nothing here is
  * required for the app to run — it only makes a crash report actionable.
+ *
+ * [note] appends a timestamped breadcrumb (last 10 kept) from anywhere in
+ * the app — import, playback, seeding — so a crash log shows what the app
+ * was doing just before it died, not only where it died. Breadcrumbs are
+ * best-effort and never throw.
  */
 object CrashContext {
     @Volatile var screen: String? = null
@@ -73,12 +82,33 @@ object CrashContext {
     @Volatile var chapterIndex: Int? = null
     @Volatile var chapterTitle: String? = null
 
+    private const val MAX_BREADCRUMBS = 10
+    private val breadcrumbs = ArrayDeque<String>(MAX_BREADCRUMBS)
+    private val breadcrumbLock = Any()
+
+    /** Record a short "what just happened" line (e.g. "import: saved book X"). */
+    fun note(event: String) {
+        runCatching {
+            val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+            synchronized(breadcrumbLock) {
+                if (breadcrumbs.size >= MAX_BREADCRUMBS) breadcrumbs.removeFirst()
+                breadcrumbs.addLast("$stamp $event")
+            }
+        }
+    }
+
+    private fun breadcrumbText(): String = runCatching {
+        synchronized(breadcrumbLock) { breadcrumbs.joinToString(" | ") }
+    }.getOrDefault("")
+
     fun snapshot(): String = runCatching {
         buildString {
             append("screen=").append(screen ?: "unknown")
             append(" book=").append(bookTitle ?: bookId ?: "unknown")
             chapterTitle?.let { append(" chapter=").append(it) }
             chapterIndex?.let { append(" chapterIndex=").append(it) }
+            val crumbs = breadcrumbText()
+            if (crumbs.isNotEmpty()) append(" breadcrumbs=[").append(crumbs).append("]")
         }
     }.getOrDefault("screen=unknown")
 
@@ -112,13 +142,26 @@ object CrashContext {
  * that still happen diagnosable from the device (pull
  * `filesDir/crash-logs/` with `adb` or read Logcat tag
  * `FlowReaderCrash`).
+ *
+ * Reading the logs (acceptance fix v1.2): the files live at
+ * `/data/data/com.flowreader.app/files/crash-logs/` on the device.
+ * [shareIntent] builds a share sheet with the newest log as text (no
+ * file URI, so no FileProvider / manifest change is needed) — the UI
+ * layer can offer it from any surface (e.g. a long-press on the Home
+ * version line); [listLogs] / [latestLogText] expose the same logs for
+ * any in-app viewer.
  */
 object CrashLog {
     const val TAG = "FlowReaderCrash"
     private const val DIR_NAME = "crash-logs"
     private const val MAX_FILES = 10
+    private const val MAX_SHARE_CHARS = 100_000
+
+    /** Guard against a double install: chaining to our own handler would recurse. */
+    private val installed = AtomicBoolean(false)
 
     fun install(context: Context) {
+        if (!installed.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -134,6 +177,51 @@ object CrashLog {
         }
     }
 
+    /** One crash-log file on disk, for an in-app viewer / share sheet. */
+    data class CrashLogInfo(
+        val name: String,
+        val sizeBytes: Long,
+        val modifiedMs: Long,
+    )
+
+    /** All crash logs, newest first (empty when the app never crashed). */
+    fun listLogs(context: Context): List<CrashLogInfo> = runCatching {
+        val dir = File(context.filesDir, DIR_NAME)
+        dir.listFiles()?.filter { it.isFile }
+            ?.sortedByDescending { it.name }
+            ?.map { CrashLogInfo(it.name, it.length(), it.lastModified()) }
+            .orEmpty()
+    }.getOrDefault(emptyList())
+
+    /** True when at least one crash log exists. */
+    fun hasLogs(context: Context): Boolean = listLogs(context).isNotEmpty()
+
+    /** Text of the newest crash log, or null when none exists yet. */
+    fun latestLogText(context: Context): String? =
+        latestLogFile(context)?.let { runCatching { it.readText() }.getOrNull() }
+
+    /**
+     * A share-sheet intent carrying the newest crash log as text
+     * (truncated to [MAX_SHARE_CHARS] so the sheet stays responsive),
+     * or null when there is no log to share. Plain `ACTION_SEND` with
+     * `EXTRA_TEXT` — no file URI, so it works with no manifest change.
+     * The caller launches it (from an Activity context, or with
+     * `FLAG_ACTIVITY_NEW_TASK` added when launching from elsewhere).
+     */
+    fun shareIntent(context: Context): Intent? {
+        val text = latestLogText(context) ?: return null
+        val shared = if (text.length > MAX_SHARE_CHARS) {
+            text.take(MAX_SHARE_CHARS) + "\n…(truncated — full log in filesDir/crash-logs/)"
+        } else {
+            text
+        }
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "FlowReader crash log")
+            putExtra(Intent.EXTRA_TEXT, shared)
+        }.let { Intent.createChooser(it, "Share crash log") }
+    }
+
     /** Newest crash-log file, or null when none exists yet. */
     fun latestLogFile(context: Context): File? = runCatching {
         val dir = File(context.filesDir, DIR_NAME)
@@ -147,6 +235,25 @@ object CrashLog {
         files.take(maxFiles.coerceAtLeast(0)).mapNotNull { runCatching { it.readText() }.getOrNull() }
     }.getOrDefault(emptyList())
 
+    /**
+     * Device + app identity for the log header. Best-effort: a
+     * PackageManager failure (or a stripped build) just logs "unknown"
+     * instead of breaking the crash report.
+     */
+    private fun appVersionLine(context: Context): String = runCatching {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(0),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+        "appVersion=${info.versionName ?: "?"} ($code)"
+    }.getOrDefault("appVersion=unknown")
+
     private fun writeLog(context: Context, thread: Thread, throwable: Throwable) {
         val dir = File(context.filesDir, DIR_NAME).apply { if (!exists()) mkdirs() }
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US).format(Date())
@@ -154,9 +261,14 @@ object CrashLog {
         val text = buildString {
             appendLine("time=${SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(Date())}")
             appendLine("thread=${thread.name} (id=${thread.id})")
+            appendLine("device=${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
+            appendLine(appVersionLine(context))
             appendLine("context: ${CrashContext.snapshot()}")
             appendLine("process=${android.os.Process.myPid()}")
             appendLine("---")
+            // Full trace: getStackTraceString includes the whole "Caused
+            // by" chain and suppressed exceptions, so the log is complete
+            // even for wrapped failures (e.g. Room / DataStore errors).
             append(Log.getStackTraceString(throwable))
         }
         file.writeText(text)
@@ -239,13 +351,18 @@ class AppContainer(context: Context) {
     fun seedSampleBookIfNeeded() {
         appScope.launch(Dispatchers.IO) {
             try {
+                CrashContext.note("seed: start")
                 val json = runCatching {
                     appContext.assets.open("sample-book.json").bufferedReader().use { it.readText() }
                 }.getOrNull()
-                bookRepository.seedSampleBookIfNeeded(json)
-            } catch (_: Exception) {
+                val seeded = bookRepository.seedSampleBookIfNeeded(json)
+                CrashContext.note("seed: done seeded=$seeded")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 // Seeding is best-effort; a missing/malformed asset must not
                 // break launch.
+                CrashContext.note("seed: failed ${e.javaClass.simpleName}")
             } finally {
                 _seedingComplete.value = true
             }

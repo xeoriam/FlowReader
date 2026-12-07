@@ -20,7 +20,8 @@ object SampleBook {
         val chaptersJson = root.getJSONArray("chapters")
         val chapters = mutableListOf<Chapter>()
         for (i in 0 until chaptersJson.length()) {
-            chapters += parseChapter(chaptersJson.getJSONObject(i), bookId = "sample")
+            // One malformed chapter must not lose the whole sample book.
+            runCatching { chapters += parseChapter(chaptersJson.getJSONObject(i), bookId = "sample") }
         }
         return Book(
             id = "sample",
@@ -47,15 +48,19 @@ object SampleBook {
         if (c.has("paragraphs")) {
             val paras = c.getJSONArray("paragraphs")
             for (i in 0 until paras.length()) {
-                val p = paras.getJSONObject(i)
+                // One malformed paragraph must not lose its chapter.
+                runCatching {
+                    val p = paras.getJSONObject(i)
                 val kind = p.optString("kind", "paragraph")
                 if (kind == "chart") {
-                    val table = p.getJSONObject("table")
-                    val headers = jsonStringList(table.optJSONArray("headers"))
+                    val table = p.optJSONObject("table")
+                    val headers = jsonStringList(table?.optJSONArray("headers"))
                     val rows = mutableListOf<List<String>>()
-                    val rowsArr = table.optJSONArray("rows")
+                    val rowsArr = table?.optJSONArray("rows")
                     if (rowsArr != null) {
-                        for (r in 0 until rowsArr.length()) rows += jsonStringList(rowsArr.getJSONArray(r))
+                        for (r in 0 until rowsArr.length()) {
+                            rowsArr.optJSONArray(r)?.let { rows += jsonStringList(it) }
+                        }
                     }
                     blocks += ContentBlock.Chart(
                         id = "ch$number-chart-$flowIdx",
@@ -78,13 +83,16 @@ object SampleBook {
                         nodeName = p.optString("node").takeIf { it.isNotEmpty() },
                     )
                 }
+                }
             }
         }
         val nodes = mutableListOf<ReviewNode>()
         if (c.has("reviewNodes")) {
             val ns = c.getJSONArray("reviewNodes")
             for (i in 0 until ns.length()) {
-                val n = ns.getJSONObject(i)
+                // One malformed node must not lose the chapter's other nodes.
+                runCatching {
+                    val n = ns.getJSONObject(i)
                 val name = n.optString("name", "")
                 val isChart = n.optString("kind", "") == "chart"
                 // Resolve jump target: match node name against block nodeName.
@@ -115,6 +123,7 @@ object SampleBook {
                     paraIndex = para,
                     flowIndex = flow,
                 )
+                }
             }
         }
         val endCard = c.optJSONObject("endCard")

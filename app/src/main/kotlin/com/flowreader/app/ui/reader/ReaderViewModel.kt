@@ -1,6 +1,7 @@
 package com.flowreader.app.ui.reader
 
 import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.flowreader.app.data.model.Chapter
@@ -109,12 +110,18 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
 
     init {
         viewModelScope.launch {
+            // An uncaught throw here (e.g. a malformed chapter reaching
+            // loadChapter) would kill the process: viewModelScope children
+            // report to the default uncaught handler. Guard the body so a
+            // bad book degrades to "no chapter loaded" instead of a crash.
             AppState.book.collect { book ->
-                val b = book ?: return@collect
-                if (chapter == null) {
-                    val target = b.chapters.firstOrNull { it.number == 2 } ?: b.chapters.firstOrNull { it.hasSampleContent }
-                    if (target != null) loadChapter(target, play = false, silent = true)
-                }
+                runCatching {
+                    val b = book ?: return@collect
+                    if (chapter == null) {
+                        val target = b.chapters.firstOrNull { it.number == 2 } ?: b.chapters.firstOrNull { it.hasSampleContent }
+                        if (target != null) loadChapter(target, play = false, silent = true)
+                    }
+                }.onFailure { Log.w(TAG, "Initial chapter load failed", it) }
             }
         }
         startSleepTicker()
@@ -126,6 +133,7 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
 
     fun loadChapterByNumber(number: Int, para: Int = 0, play: Boolean = false, silent: Boolean = false, openPanel: OpenPanel = OpenPanel.NONE, minimal: Boolean = false) {
         val book = AppState.book.value ?: return
+        if (book.chapters.isEmpty()) return
         // Redirect rows: chapters without sample content open their preview neighbour.
         val target = book.chapters.firstOrNull { it.number == number && it.hasSampleContent }
             ?: book.chapters.firstOrNull { it.number == number }
@@ -153,7 +161,15 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
         stopCountdown()
         resetTtsClock()
         chapter = ch
-        val units = ch.paragraphs.map { Tokenizer.tokenize(it.text) }
+        // Tokenising is per-paragraph and guarded: one pathological
+        // paragraph (e.g. a huge unbroken run from a bad import) must not
+        // lose the whole chapter — it just gets no focus units.
+        val units = ch.paragraphs.map { p ->
+            runCatching { Tokenizer.tokenize(p.text) }.getOrElse {
+                Log.w(TAG, "Tokenize failed for a paragraph in ch.${ch.number}", it)
+                emptyList()
+            }
+        }
         val startPara = para.coerceIn(0, maxOf(0, ch.paraCount - 1))
         _state.value = _state.value.copy(
             chapterNumber = ch.number,
@@ -167,6 +183,7 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
             sleepFired = false,
         )
         AppState.recordHistory(ch.bookId, ch.index, startPara)
+        com.flowreader.app.CrashContext.note("reader: ch.${ch.number} para $startPara")
         if (!silent) {
             val lang = AppState.language.value
             AppState.showToast(
@@ -228,6 +245,9 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
     /** Jump to a paragraph (unit 0) and, if playing, restart from there. */
     fun jumpToPara(para: Int) {
         val ch = chapter ?: return
+        // Empty chapter (metadata-only / corrupt import): coerceIn(0, -1)
+        // throws, so there is nothing to jump to — return instead.
+        if (ch.paraCount == 0) return
         val p = para.coerceIn(0, ch.paraCount - 1)
         stopFocus()
         resetTtsClock()
@@ -243,6 +263,8 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
     /** Jump to an exact focus unit (tap a single word). */
     fun jumpToUnit(para: Int, unit: Int) {
         val ch = chapter ?: return
+        // See jumpToPara: an empty chapter has no valid paragraph range.
+        if (ch.paraCount == 0) return
         val p = para.coerceIn(0, ch.paraCount - 1)
         val u = unit.coerceIn(0, maxOf(0, (_state.value.units.getOrNull(p)?.size ?: 1) - 1))
         stopFocus()
@@ -335,12 +357,18 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
                 // paragraph is allowed once the voice confirmed the last
                 // unit (its speech then has one step interval to finish).
                 // If the engine never emits boundaries, or goes silent for
-                // > 4 s mid-paragraph, the stepper falls back to its own
+                // > 1.5 s mid-paragraph, the stepper falls back to its own
                 // pace so playback is never stuck (the "never silent"
                 // contract). When TTS is off, this is the only clock.
                 if (AppState.ttsOn.value && ttsHeardForPara) {
+                    // v1.2 #5: stall window 4 s → 1.5 s. When the engine
+                    // stops emitting boundaries mid-paragraph, the marker
+                    // used to sit frozen up to 4 s behind the voice before
+                    // the timer stepper was allowed to catch up; 1.5 s
+                    // keeps the pill glued to the spoken word while still
+                    // giving a normally-paced engine time to report.
                     val stalled =
-                        SystemClock.elapsedRealtime() - lastTtsHeardAtMs > 4_000L
+                        SystemClock.elapsedRealtime() - lastTtsHeardAtMs > 1_500L
                     if (stalled) {
                         ttsHeardForPara = false
                     } else {
@@ -449,12 +477,21 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
         sleepJob = viewModelScope.launch {
             while (true) {
                 delay(1000)
-                val mode = AppState.sleepMode.value
-                if (mode == SleepMode.OFF) continue
-                AppState.updateSleepRemaining()
-                val end = AppState.sleepEndMs.value
-                if (end > 0 && System.currentTimeMillis() >= end) {
-                    sleepFinish(chapterEnd = false)
+                // A throw in this loop (e.g. a bad sleep state) would be
+                // uncaught in viewModelScope and kill the process; the
+                // ticker must survive it and keep ticking.
+                try {
+                    val mode = AppState.sleepMode.value
+                    if (mode == SleepMode.OFF) continue
+                    AppState.updateSleepRemaining()
+                    val end = AppState.sleepEndMs.value
+                    if (end > 0 && System.currentTimeMillis() >= end) {
+                        sleepFinish(chapterEnd = false)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Sleep ticker iteration failed", e)
                 }
             }
         }
@@ -541,5 +578,9 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
         stopCountdown()
         sleepJob?.cancel()
         super.onCleared()
+    }
+
+    companion object {
+        private const val TAG = "ReaderViewModel"
     }
 }

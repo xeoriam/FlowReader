@@ -18,6 +18,7 @@ import com.flowreader.app.FlowReaderApp
 import com.flowreader.app.service.PlaybackService
 import com.flowreader.app.tts.ReaderTts
 import com.flowreader.app.ui.AppState
+import com.flowreader.app.ui.home.BookshelfScreen
 import com.flowreader.app.ui.home.HomeScreen
 import com.flowreader.app.ui.reader.OpenPanel
 import com.flowreader.app.ui.reader.ReaderScreen
@@ -28,6 +29,7 @@ import kotlinx.coroutines.delay
 /** Navigation destinations. Keep route names stable — deep links may use them later. */
 object Destinations {
     const val HOME = "home"
+    const val BOOKSHELF = "bookshelf"
     const val READER = "reader?chapter={chapter}&para={para}&panel={panel}&minimal={minimal}&play={play}"
     fun reader(chapter: Int = 2, para: Int = 0, panel: OpenPanel = OpenPanel.NONE, minimal: Boolean = false, play: Boolean = false): String =
         "reader?chapter=$chapter&para=$para&panel=${panel.name}&minimal=$minimal&play=$play"
@@ -73,6 +75,19 @@ fun AppNavHost() {
                 HomeScreen(
                     onOpenReader = { chapter, para, panel, minimal, play ->
                         navController.navigate(Destinations.reader(chapter, para, panel, minimal, play))
+                    },
+                    onOpenBookshelf = { navController.navigate(Destinations.BOOKSHELF) },
+                )
+            }
+            // Bookshelf ("我的" tab, v1.2 #4): all books, tap to open,
+            // delete imported books. Home stays below it on the back stack.
+            composable(Destinations.BOOKSHELF) {
+                BookshelfScreen(
+                    onOpenReader = { chapter, para, panel, minimal, play ->
+                        navController.navigate(Destinations.reader(chapter, para, panel, minimal, play))
+                    },
+                    onNavigateHome = {
+                        navController.popBackStack(Destinations.HOME, inclusive = false)
                     },
                 )
             }

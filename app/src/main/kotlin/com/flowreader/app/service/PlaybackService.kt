@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.flowreader.app.CrashContext
 import com.flowreader.app.FlowReaderApp
 
 /**
@@ -35,6 +36,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashContext.note("service: onCreate")
         // MediaSession creation can fail (e.g. no session available, a
         // released player); the service must survive it as "no lock-screen
         // controls" instead of crashing the app.
@@ -48,6 +50,7 @@ class PlaybackService : MediaSessionService() {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create MediaSession; lock-screen controls unavailable", e)
+            CrashContext.note("service: MediaSession failed ${e.javaClass.simpleName}")
             mediaSessionManager = null
         }
     }
@@ -77,12 +80,19 @@ class PlaybackService : MediaSessionService() {
             // from the background (ForegroundServiceStartNotAllowedException)
             // — playback still works in-app, only the lock-screen session
             // is lost, so log and continue instead of crashing.
+            // NOTE: on Android 12+ this must be called while the app is in
+            // the foreground (it is — PlaybackHost only starts it while
+            // playing / ambience is active on screen). A start from a
+            // backgrounded / killed process would be refused by the system.
             runCatching {
                 ContextCompat.startForegroundService(
                     context.applicationContext,
                     Intent(context.applicationContext, PlaybackService::class.java),
                 )
-            }.onFailure { Log.w(TAG, "Could not start PlaybackService", it) }
+            }.onFailure {
+                Log.w(TAG, "Could not start PlaybackService", it)
+                CrashContext.note("service: start refused ${it.javaClass.simpleName}")
+            }
         }
 
         /** Stop the service when playback, TTS and ambience are all stopped. */

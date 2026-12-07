@@ -14,17 +14,20 @@ import kotlinx.coroutines.launch
  * Orchestrator for in-app neural speech — the single place [ReaderTts]
  * talks to the Kokoro / Piper synthesizers.
  *
- * Routing rule (acceptance #3): when the Voice panel's engine is
+ * Routing rule (acceptance #3, v1.2 §1b): when the Voice panel's engine is
  * `"builtin"` and the model for the paragraph language is downloaded +
  * verified *and* the espeak-ng phonemizer is available, narration and
  * trials speak through the neural engine; otherwise the caller falls
  * back to the system voice (see [ReaderTts.speakParagraph]) and the
  * reason is visible on the diagnostics line — never silent, never faked.
  *
- * Today the phonemizer is the blocker ([NeuralVoices.PHONEMIZER_AVAILABLE]
- * is false), so [neuralReady] is false and nothing here is reached in
- * production — but the wiring is complete: the moment espeak-ng lands,
- * no call-site change is needed for neural speech to start.
+ * The phonemizer is bundled in this build (espeak-ng 1.52.0,
+ * `libespeak-ng.so` per ABI + `espeak-ng-data` assets — see
+ * [Phonemizer] and [NeuralVoices.PHONEMIZER_AVAILABLE]), so
+ * [neuralReady] is true on a device once the model is downloaded and
+ * the native init succeeds. What has NOT happened yet is a real-device
+ * spoken test (see [NeuralVoices.SYNTHESIS_RUNTIME_AVAILABLE]) — the
+ * wiring is complete, the audible proof is still owed.
  *
  * Threading: synthesis + inference run on an IO scope; playback
  * callbacks ([onFocusChar]) are forwarded as they arrive (the player
@@ -100,7 +103,7 @@ class NeuralTtsEngine(context: Context) {
                     downloader.isDownloaded(EngineDownloader.EngineId.PIPER_ZH)
             }
             return if (downloaded) {
-                "模型已下载 · 但发音前端 espeak-ng 未打包，神经语音暂不可用 · 试听与朗读暂用系统语音"
+                "模型已下载 · 但发音前端 espeak-ng 初始化失败，神经语音暂不可用 · 试听与朗读暂用系统语音"
             } else {
                 phonemizer.unavailableReason ?: "神经语音暂不可用 · 试听与朗读暂用系统语音"
             }
@@ -185,7 +188,7 @@ class NeuralTtsEngine(context: Context) {
             } else {
                 EngineDownloader.EngineId.PIPER_ZH
             },
-        ) -> "神经语音：模型已下载 · 待 espeak-ng 发音前端打包后可用"
+        ) -> "神经语音：模型已下载 · 发音前端不可用，待修复后可用"
         else -> "神经语音：模型未下载"
     }
 

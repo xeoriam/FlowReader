@@ -52,6 +52,8 @@ class AmbiencePlayer(
 
     private val players = mutableMapOf<String, ExoPlayer>()
     private val fadeJobs = mutableMapOf<String, Job>()
+    /** The sleep-timer fade-out job (not per-track, so tracked separately). */
+    private var fadeOutJob: Job? = null
 
     /** Set once [release] runs; after release no new track may start. */
     @Volatile
@@ -61,7 +63,9 @@ class AmbiencePlayer(
     fun setMasterVolume(volume: Float) {
         val v = volume.coerceIn(0f, 1f)
         _masterVolume.value = v
-        for ((id, player) in players) {
+        // Snapshot: a racing stopTrack / release mutates the map, and
+        // iterating the live map would throw ConcurrentModificationException.
+        for ((id, player) in players.toMap()) {
             fadeJobs[id]?.cancel()
             // A player released by a racing stop must not throw here.
             runCatching { player.volume = v }
@@ -182,7 +186,8 @@ class AmbiencePlayer(
         val current = players.toMap()
         if (current.isEmpty()) return
         val startVolume = _masterVolume.value
-        scope.launch {
+        fadeOutJob?.cancel()
+        fadeOutJob = scope.launch {
             val steps = 15
             repeat(steps) { i ->
                 delay(100)
@@ -203,13 +208,13 @@ class AmbiencePlayer(
 
     /** Pause all tracks (kept, for audio-focus loss); resume with [resumeAll]. */
     fun pauseAll() {
-        for (player in players.values) {
+        for (player in players.values.toList()) {
             runCatching { player.playWhenReady = false }
         }
     }
 
     fun resumeAll() {
-        for (player in players.values) {
+        for (player in players.values.toList()) {
             runCatching { player.playWhenReady = true }
         }
     }
@@ -218,11 +223,13 @@ class AmbiencePlayer(
     fun release() {
         if (released) return
         released = true
+        fadeOutJob?.cancel()
+        fadeOutJob = null
         for (job in fadeJobs.values) {
             job.cancel()
         }
         fadeJobs.clear()
-        for (player in players.values) {
+        for (player in players.values.toList()) {
             runCatching { player.release() }
         }
         players.clear()

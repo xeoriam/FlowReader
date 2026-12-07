@@ -2,6 +2,7 @@ package com.flowreader.app.tts
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -80,15 +81,18 @@ import kotlinx.coroutines.launch
  * 7. **Threading.** All `setLanguage` / `setVoice` / `speak` / `stop`
  *    calls are serialised on [ttsLock], and no TTS call is made after
  *    [shutdown] — a released instance used to be callable.
- * 8. **Neural routing.** When the Voice panel's engine is `"builtin"`
- *    and the model for the paragraph language is downloaded + verified
- *    *and* the espeak-ng phonemizer is available, [speakParagraph]
- *    speaks through [NeuralTtsEngine] (Kokoro / Piper, ONNX Runtime)
- *    instead of the system voice; otherwise it falls through to the
- *    system path below with the reason on [diagnostics]. The phonemizer
- *    is not bundled yet, so today the neural branch is never taken —
- *    but the wiring is complete and activates without a call-site
- *    change the moment espeak-ng lands.
+ * 8. **Neural routing (acceptance v1.2 §1b).** When the Voice panel's
+ *    engine is `"builtin"` and the model for the paragraph language is
+ *    downloaded + verified *and* the espeak-ng phonemizer is available,
+ *    [speakParagraph] speaks through [NeuralTtsEngine] (Kokoro / Piper,
+ *    ONNX Runtime) instead of the system voice. The neural attempt
+ *    comes FIRST, before any system-readiness gate: neural speech does
+ *    not depend on system TextToSpeech at all, and the old gate used to
+ *    return before reaching the neural branch whenever system TTS had
+ *    failed to initialise (OPPO: code -1) — so even a downloaded model
+ *    could never speak on this device. The phonemizer is bundled in
+ *    this build (espeak-ng 1.52.0, see [NeuralVoices]); the only
+ *    remaining neural gate is a real-device spoken test.
  */
 class ReaderTts(context: Context) {
 
@@ -187,10 +191,25 @@ class ReaderTts(context: Context) {
                 }
                 replayPendingSpeak()
             } else {
+                // Init failed (OPPO/ColorOS code -1: no TTS engine
+                // installed or enabled on the device — the China ROM
+                // ships no Google TTS and the engine can also be
+                // disabled in settings). This can never recover: drop
+                // any queued paragraph, and keep the failure (with its
+                // code) visible on [status] / [diagnostics] /
+                // [lastError]. Neural speech does not depend on this
+                // engine (see speakParagraph) and the Voice panel
+                // offers the fix path (system TTS settings / install
+                // an engine) — the failure is reported, never swallowed.
+                pendingSpeak = null
                 val message = "TextToSpeech init failed (code $result)"
                 _status.value = EngineStatus.Error(message)
-                _diagnostics.value = "TTS error: engine failed to initialise (code $result) — check system TTS"
-                _lastError.value = "系统语音引擎初始化失败（错误码 $result）· 请检查系统文字转语音设置"
+                _diagnostics.value =
+                    "TTS error: engine failed to initialise (code $result) — " +
+                        "no usable TTS engine on this device; open system TTS settings to install or enable one"
+                _lastError.value =
+                    "系统语音引擎初始化失败（错误码 $result）· 本机没有可用的语音引擎，或引擎被禁用" +
+                        "（OPPO/ColorOS 国行机常见：未预装语音引擎）· 请点“系统语音设置”安装或启用"
                 Log.e(TAG, message)
             }
         }
@@ -305,14 +324,6 @@ class ReaderTts(context: Context) {
             Log.w(TAG, "speakParagraph ignored: TTS shut down")
             return false
         }
-        if (_status.value !is EngineStatus.Ready) {
-            // Engine still initialising: stash and replay once ready instead
-            // of silently dropping this paragraph.
-            pendingSpeak = PendingSpeak(text, isEnglishPassage, speed, System.currentTimeMillis())
-            _diagnostics.value = "TTS initialising — paragraph queued, will speak once ready"
-            Log.i(TAG, "speakParagraph queued (engine not ready yet)")
-            return false
-        }
         val language = when (langMode) {
             TtsLangMode.ZH -> DetectedLanguage.CHINESE
             TtsLangMode.EN -> DetectedLanguage.ENGLISH
@@ -320,6 +331,13 @@ class ReaderTts(context: Context) {
         }
         lastLanguage = language
         val locale = LanguageDetector.localeFor(language)
+        // Neural path FIRST (acceptance v1.2 §1b): neural speech does
+        // not depend on system TextToSpeech at all. The old
+        // ready-gate sat above this branch and returned before reaching
+        // it whenever system TTS had failed to initialise (OPPO:
+        // code -1) or was still starting — so even a downloaded model
+        // could never speak on this device. The system gate now lives
+        // below and guards only the system path.
         // Neural path (acceptance #3b): the Voice panel's engine is
         // "builtin" (the default) and the model for this language is
         // downloaded + verified and the phonemizer is available → speak
@@ -370,6 +388,29 @@ class ReaderTts(context: Context) {
                 return true
             }
         }
+        // System path below — only reached when neural did not speak.
+        if (_status.value is EngineStatus.Error) {
+            // Init failed (e.g. OPPO code -1: no engine installed or
+            // disabled). Never queue: it can never replay. Report
+            // honestly; the fix is the TTS-settings action in the panel.
+            val error = (_status.value as EngineStatus.Error).message
+            _lastError.value =
+                "系统语音不可用（$error）· 请点下方“系统语音设置”安装或启用语音引擎，" +
+                    "或下载神经语音模型使用本机朗读"
+            _diagnostics.value =
+                "System TTS unavailable ($error) — open TTS settings or use neural voice"
+            Log.w(TAG, "speakParagraph refused: system TTS failed to initialise ($error)")
+            listener?.onError("系统语音不可用（$error）")
+            return false
+        }
+        if (_status.value !is EngineStatus.Ready) {
+            // Engine still initialising: stash and replay once ready instead
+            // of silently dropping this paragraph.
+            pendingSpeak = PendingSpeak(text, isEnglishPassage, speed, System.currentTimeMillis())
+            _diagnostics.value = "TTS initialising — paragraph queued, will speak once ready"
+            Log.i(TAG, "speakParagraph queued (engine not ready yet)")
+            return false
+        }
         // The TTS calls are serialised on ttsLock; listener callbacks and
         // diagnostics updates happen OUTSIDE the lock (a listener may call
         // back into pause(), which takes the same lock).
@@ -410,9 +451,8 @@ class ReaderTts(context: Context) {
             is SpeakOutcome.Spoken -> {
                 _missingDataLanguage.value = null
                 _lastError.value = null
-                // Builtin engine selected but neural not ready (today: the
-                // espeak-ng phonemizer is not bundled yet) — say so, so a
-                // downloaded model is never mistaken for neural speech.
+                // Builtin engine selected but neural not ready — say why,
+                // so a downloaded model is never mistaken for neural speech.
                 val neuralNote = if (AppState.engine.value == "builtin") {
                     neuralEngine.neuralUnavailableReason(language)?.let { " · $it" } ?: ""
                 } else {
@@ -562,6 +602,29 @@ class ReaderTts(context: Context) {
     fun ttsSettingsIntent(): Intent =
         Intent("com.android.settings.TTS_SETTINGS")
 
+    /**
+     * Intent for installing a TTS engine (Google 文字转语音, Play
+     * Store page). On OPPO/ColorOS China ROMs there is no Play Store,
+     * so this may not resolve — the panel falls back to
+     * [ttsEngineInstallWebIntent] and then to [ttsSettingsIntent].
+     */
+    fun ttsEngineInstallIntent(): Intent =
+        Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.tts"))
+
+    /** Web fallback for [ttsEngineInstallIntent] (no Play Store on the device). */
+    fun ttsEngineInstallWebIntent(): Intent =
+        Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.tts"),
+        )
+
+    /** True when the neural engine can speak [language] right now (model downloaded + phonemizer up). */
+    fun neuralReady(language: DetectedLanguage): Boolean = neuralEngine.neuralReady(language)
+
+    /** Why neural speech is unavailable for [language], or null when [neuralReady] is true. */
+    fun neuralUnavailableReason(language: DetectedLanguage): String? =
+        neuralEngine.neuralUnavailableReason(language)
+
     /** Clear the last error (e.g. after the user installs voice data). */
     fun clearLastError() {
         _lastError.value = null
@@ -597,8 +660,9 @@ class ReaderTts(context: Context) {
             is EngineStatus.Error -> "当前发声：系统语音不可用（${s.message}）"
             else -> "当前发声：系统语音初始化中…"
         }
-        // Neural half: ONNX runtime is in the build, but end-to-end
-        // neural speech still waits for the espeak-ng phonemizer.
+        // Neural half: the live state from NeuralTtsEngine (downloaded +
+        // phonemizer) — the Voice panel shows this verbatim, so a
+        // downloaded model is never mistaken for working neural speech.
         return "$system · ${neuralEngine.engineLine(lastLanguage)}"
     }
 

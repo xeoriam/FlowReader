@@ -68,14 +68,23 @@ class SplashAudio(context: Context) {
 
     private fun playCreak(scope: CoroutineScope) {
         releasePlayer(creakPlayer)
-        val player = MediaPlayer.create(appContext, R.raw.window_creak) ?: return
+        val player = runCatching { MediaPlayer.create(appContext, R.raw.window_creak) }.getOrNull() ?: return
         creakPlayer = player
-        player.setVolume(0.9f, 0.9f)
-        player.setOnCompletionListener { releasePlayer(player) }
-        // Start from the seek position once the (async) seek lands; the
-        // fallback below covers a seek callback that never fires.
-        player.setOnSeekCompleteListener { runCatching { it.start() } }
-        runCatching { player.seekTo(CREAK_START_MS) }
+        // Setup calls can throw on a player that failed to prepare (bad
+        // resource); a failed creak just stays silent, it must not crash
+        // the splash.
+        val setupOk = runCatching {
+            player.setVolume(0.9f, 0.9f)
+            player.setOnCompletionListener { releasePlayer(player) }
+            // Start from the seek position once the (async) seek lands; the
+            // fallback below covers a seek callback that never fires.
+            player.setOnSeekCompleteListener { runCatching { it.start() } }
+            player.seekTo(CREAK_START_MS)
+        }.isSuccess
+        if (!setupOk) {
+            releasePlayer(player)
+            return
+        }
         // Safety net: start if the seek callback never fired, and stop at the
         // 0.97 s trim point if the file were ever longer than the trim.
         stopJob?.cancel()
@@ -90,11 +99,16 @@ class SplashAudio(context: Context) {
 
     private fun playMeow() {
         releasePlayer(meowPlayer)
-        meowPlayer = MediaPlayer.create(appContext, R.raw.kitten_meow)?.apply {
-            setVolume(1.0f, 1.0f)
-            setOnCompletionListener { releasePlayer(this) }
-            start()
-        }
+        // create() returns null on failure but can also throw (bad
+        // resource); start() on a failed player throws too — either way a
+        // missing meow stays silent instead of crashing the splash.
+        val player = runCatching { MediaPlayer.create(appContext, R.raw.kitten_meow) }.getOrNull() ?: return
+        meowPlayer = player
+        runCatching {
+            player.setVolume(1.0f, 1.0f)
+            player.setOnCompletionListener { releasePlayer(player) }
+            player.start()
+        }.onFailure { releasePlayer(player) }
     }
 
     private fun releasePlayer(player: MediaPlayer?) {

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +43,8 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.NightsStay
@@ -62,7 +65,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -345,6 +350,10 @@ private fun NormalReader(
         }
         // Panels (exactly one open at a time). Rounded top corners (24 dp)
         // and a 300 ms expand + fade so they glide in/out instead of jumping.
+        // The sheet sizes to its content up to 460 dp (v1.2 #6): short
+        // panels (e.g. Sound) end compactly right after their content
+        // instead of leaving a large blank area; long panels (Voice, Nodes)
+        // still cap at 460 dp and scroll inside.
         AnimatedVisibility(
             visible = state.panel != ReaderPanel.NONE,
             enter = expandVertically(animationSpec = tween(300)) + fadeIn(animationSpec = tween(300)),
@@ -353,7 +362,7 @@ private fun NormalReader(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(460.dp)
+                    .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .background(colors.surface)
                     .border(1.dp, LineColor, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
@@ -381,10 +390,12 @@ private fun NormalReader(
 }
 
 // ---------------------------------------------------------------------------
-// Top bar — back + chapter title only (#2).
+// Top bar — back + chapter title only (#2), slimmed in v1.2 #2 so it does
+// not eat reading space: 36 dp back button, 4 dp vertical padding, 2 dp
+// progress bar. Same bar in portrait and landscape.
 // Every control that used to live here (nodes / bookmark / timer / night,
 // plus the orientation + minimal buttons) now lives in the bottom dock
-// (ReaderDock). The title stays centred by balancing the 48 dp back button
+// (ReaderDock). The title stays centred by balancing the 36 dp back button
 // with an equal spacer on the right.
 // ---------------------------------------------------------------------------
 
@@ -401,7 +412,7 @@ private fun ReaderTopBar(
         Modifier
             .fillMaxWidth()
             .background(colors.surface)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(
@@ -410,11 +421,11 @@ private fun ReaderTopBar(
                     onBack()
                 },
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .background(Surface2),
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = InkText, modifier = Modifier.size(20.dp))
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = InkText, modifier = Modifier.size(18.dp))
             }
             Column(
                 Modifier.weight(1f).padding(horizontal = 8.dp),
@@ -422,30 +433,30 @@ private fun ReaderTopBar(
             ) {
                 Text(
                     text = if (lang == "en") chapter.titleEn else chapter.titleZh,
-                    fontSize = 13.sp, fontWeight = FontWeight.W700,
+                    fontSize = 12.sp, fontWeight = FontWeight.W700,
                     color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = I18n.t("para.counter", lang, state.paraIndex + 1, chapter.paraCount),
-                    fontSize = 11.sp, color = Ink2,
+                    fontSize = 10.sp, color = Ink2,
                 )
             }
-            Spacer(Modifier.size(48.dp))
+            Spacer(Modifier.size(36.dp))
         }
         // Progress bar: (currentPara+1)/totalParas.
         val frac = (state.paraIndex + 1).toFloat() / chapter.paraCount.coerceAtLeast(1)
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(3.dp)
+                .height(2.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(Surface3)
-                .padding(top = 8.dp),
+                .padding(top = 4.dp),
         ) {
             Box(
                 Modifier
                     .fillMaxWidth(frac)
-                    .height(3.dp)
+                    .height(2.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(OrangeAccent),
             )
@@ -748,9 +759,17 @@ private fun EndCard(
 // live in the top button row now lives here: play/pause, flow speed, font,
 // minimalist, timer, night, nodes, bookmark, ambience, voice — plus the
 // read-aloud toggle and the orientation switch (both also used to be in the
-// top bar). Chips wrap in a FlowRow so every control stays visible without
-// horizontal scrolling; each tap target is 48 dp. The dock sits in the
-// Column flow below the LazyColumn (which has weight 1f), so it never
+// top bar).
+//
+// v1.2 #2 — COLLAPSIBLE, collapsed by default. Collapsed, only the play
+// strip shows (play/pause + flow-speed slider + expand chevron, ~64 dp),
+// so the dock never blocks the text. Expanded, the chips appear in two
+// frequency groups: "常用" (every session: ambience / read-aloud / voice /
+// font) and "更多" (occasional: minimal / timer / night / nodes / bookmark /
+// orientation). The same dock serves portrait and landscape —
+// NormalReader is orientation-agnostic, and the chips wrap in a FlowRow,
+// so in landscape the two groups simply take fewer rows. The dock sits in
+// the Column flow below the LazyColumn (which has weight 1f), so it never
 // overlays the reading text — the list scrolls in its own bounds above it.
 // ---------------------------------------------------------------------------
 
@@ -775,6 +794,8 @@ private fun ReaderDock(
     val colors = MaterialTheme.colorScheme
     val uiSounds = rememberUiSounds()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // Collapsed by default: the play strip alone must not block the text.
+    var dockExpanded by remember { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -782,6 +803,7 @@ private fun ReaderDock(
             .border(1.dp, LineColor)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
+        // Play strip — always visible.
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(
                 onClick = {
@@ -824,111 +846,158 @@ private fun ReaderDock(
                     ),
                 )
             }
-        }
-        FlowRow(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            DockChip(
-                label = if (ambienceCount > 0) I18n.t("chip.sound.n", lang, ambienceCount) else I18n.t("chip.sound", lang),
-                icon = Icons.Filled.Headphones,
-                active = ambienceCount > 0 || state.panel == ReaderPanel.SOUND,
-                onClick = { viewModel.togglePanel(ReaderPanel.SOUND) },
-            )
-            DockChip(
-                label = I18n.t("chip.tts", lang),
-                icon = Icons.Filled.VolumeUp,
-                active = ttsOn,
+            Spacer(Modifier.width(8.dp))
+            // Collapse / expand toggle (explicit control, v1.2 #2).
+            IconButton(
                 onClick = {
-                    val on = !ttsOn
-                    AppState.setTtsOn(on)
-                    AppState.toast(if (on) "toast.tts.on" else "toast.tts.off")
+                    uiSounds.playClick()
+                    dockExpanded = !dockExpanded
                 },
-            )
-            DockChip(
-                label = if (engine == "builtin") I18n.t("chip.voice.builtin", lang) else I18n.t("chip.voice.system", lang),
-                icon = Icons.Filled.Mic,
-                active = state.panel == ReaderPanel.VOICE,
-                onClick = { viewModel.togglePanel(ReaderPanel.VOICE) },
-            )
-            DockChip(
-                label = when (fontChoice) {
-                    FontChoice.SYSTEM -> I18n.t("chip.font.system", lang)
-                    FontChoice.SANS -> I18n.t("chip.font.sans", lang)
-                    FontChoice.SERIF -> I18n.t("chip.font.serif", lang)
-                    FontChoice.MONO -> I18n.t("chip.font.mono", lang)
-                    FontChoice.HAND -> I18n.t("chip.font.hand", lang)
-                },
-                icon = Icons.Filled.Minimize,
-                active = state.panel == ReaderPanel.FONT,
-                onClick = { viewModel.togglePanel(ReaderPanel.FONT) },
-            )
-            DockChip(
-                label = I18n.t("chip.min", lang),
-                icon = Icons.Filled.Minimize,
-                active = false,
-                onClick = { viewModel.setMinimal(true) },
-            )
-            DockChip(
-                label = if (sleepMode != SleepMode.OFF && sleepMode != SleepMode.CHAPTER_END)
-                    I18n.t("chip.sleep.left", lang, sleepRemaining)
-                else I18n.t("chip.sleep", lang),
-                icon = Icons.Filled.Timer,
-                active = sleepMode != SleepMode.OFF || state.panel == ReaderPanel.SLEEP,
-                onClick = { viewModel.togglePanel(ReaderPanel.SLEEP) },
-            )
-            DockChip(
-                label = I18n.t("util.night", lang),
-                icon = Icons.Filled.NightsStay,
-                active = night,
-                onClick = {
-                    val on = !night
-                    AppState.setNightManual(on)
-                    AppState.toast(if (on) "toast.night.on" else "toast.night.off")
-                },
-            )
-            DockChip(
-                label = I18n.t("chip.nodes", lang),
-                icon = Icons.Filled.BarChart,
-                active = state.panel == ReaderPanel.NODES,
-                onClick = { viewModel.togglePanel(ReaderPanel.NODES) },
-            )
-            DockChip(
-                label = if (bookmarksCount > 0) I18n.t("util.bookmark.n", lang, bookmarksCount)
-                else I18n.t("util.bookmark", lang),
-                icon = if (bookmarksCount > 0) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                active = false,
-                onClick = {
-                    val para = chapter.paragraphs.getOrNull(state.paraIndex) ?: return@DockChip
-                    AppState.addBookmark(
-                        chapter.bookId, chapter.index, state.paraIndex, para.text,
-                        AppState.bookmarkNote.value,
-                    )
-                    AppState.toast(
-                        "toast.bm.added", lang,
-                        if (lang == "en") chapter.shortEn else chapter.shortZh,
-                        state.paraIndex + 1,
-                    )
-                },
-            )
-            DockChip(
-                label = I18n.t(if (isLandscape) "portrait" else "landscape", lang),
-                icon = Icons.Filled.Fullscreen,
-                active = false,
-                onClick = {
-                    val activity = context as? Activity
-                    activity?.requestedOrientation = if (isLandscape) {
-                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Surface2),
+            ) {
+                Icon(
+                    imageVector = if (dockExpanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                    contentDescription = if (dockExpanded) {
+                        if (lang == "en") "Collapse controls" else "收起功能栏"
                     } else {
-                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                    }
-                },
-            )
+                        if (lang == "en") "Expand controls" else "展开功能栏"
+                    },
+                    tint = InkText, modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+        // Grouped chips — only when expanded.
+        AnimatedVisibility(
+            visible = dockExpanded,
+            enter = expandVertically(animationSpec = tween(200)) + fadeIn(animationSpec = tween(200)),
+            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(200)),
+        ) {
+            Column {
+                DockGroupLabel(if (lang == "en") "Frequent" else "常用")
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DockChip(
+                        label = if (ambienceCount > 0) I18n.t("chip.sound.n", lang, ambienceCount) else I18n.t("chip.sound", lang),
+                        icon = Icons.Filled.Headphones,
+                        active = ambienceCount > 0 || state.panel == ReaderPanel.SOUND,
+                        onClick = { viewModel.togglePanel(ReaderPanel.SOUND) },
+                    )
+                    DockChip(
+                        label = I18n.t("chip.tts", lang),
+                        icon = Icons.Filled.VolumeUp,
+                        active = ttsOn,
+                        onClick = {
+                            val on = !ttsOn
+                            AppState.setTtsOn(on)
+                            AppState.toast(if (on) "toast.tts.on" else "toast.tts.off")
+                        },
+                    )
+                    DockChip(
+                        label = if (engine == "builtin") I18n.t("chip.voice.builtin", lang) else I18n.t("chip.voice.system", lang),
+                        icon = Icons.Filled.Mic,
+                        active = state.panel == ReaderPanel.VOICE,
+                        onClick = { viewModel.togglePanel(ReaderPanel.VOICE) },
+                    )
+                    DockChip(
+                        label = when (fontChoice) {
+                            FontChoice.SYSTEM -> I18n.t("chip.font.system", lang)
+                            FontChoice.SANS -> I18n.t("chip.font.sans", lang)
+                            FontChoice.SERIF -> I18n.t("chip.font.serif", lang)
+                            FontChoice.MONO -> I18n.t("chip.font.mono", lang)
+                            FontChoice.HAND -> I18n.t("chip.font.hand", lang)
+                        },
+                        icon = Icons.Filled.Minimize,
+                        active = state.panel == ReaderPanel.FONT,
+                        onClick = { viewModel.togglePanel(ReaderPanel.FONT) },
+                    )
+                }
+                DockGroupLabel(if (lang == "en") "More" else "更多")
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DockChip(
+                        label = I18n.t("chip.min", lang),
+                        icon = Icons.Filled.Minimize,
+                        active = false,
+                        onClick = { viewModel.setMinimal(true) },
+                    )
+                    DockChip(
+                        label = if (sleepMode != SleepMode.OFF && sleepMode != SleepMode.CHAPTER_END)
+                            I18n.t("chip.sleep.left", lang, sleepRemaining)
+                        else I18n.t("chip.sleep", lang),
+                        icon = Icons.Filled.Timer,
+                        active = sleepMode != SleepMode.OFF || state.panel == ReaderPanel.SLEEP,
+                        onClick = { viewModel.togglePanel(ReaderPanel.SLEEP) },
+                    )
+                    DockChip(
+                        label = I18n.t("util.night", lang),
+                        icon = Icons.Filled.NightsStay,
+                        active = night,
+                        onClick = {
+                            val on = !night
+                            AppState.setNightManual(on)
+                            AppState.toast(if (on) "toast.night.on" else "toast.night.off")
+                        },
+                    )
+                    DockChip(
+                        label = I18n.t("chip.nodes", lang),
+                        icon = Icons.Filled.BarChart,
+                        active = state.panel == ReaderPanel.NODES,
+                        onClick = { viewModel.togglePanel(ReaderPanel.NODES) },
+                    )
+                    DockChip(
+                        label = if (bookmarksCount > 0) I18n.t("util.bookmark.n", lang, bookmarksCount)
+                        else I18n.t("util.bookmark", lang),
+                        icon = if (bookmarksCount > 0) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        active = false,
+                        onClick = {
+                            val para = chapter.paragraphs.getOrNull(state.paraIndex) ?: return@DockChip
+                            AppState.addBookmark(
+                                chapter.bookId, chapter.index, state.paraIndex, para.text,
+                                AppState.bookmarkNote.value,
+                            )
+                            AppState.toast(
+                                "toast.bm.added", lang,
+                                if (lang == "en") chapter.shortEn else chapter.shortZh,
+                                state.paraIndex + 1,
+                            )
+                        },
+                    )
+                    DockChip(
+                        label = I18n.t(if (isLandscape) "portrait" else "landscape", lang),
+                        icon = Icons.Filled.Fullscreen,
+                        active = false,
+                        onClick = {
+                            val activity = context as? Activity
+                            activity?.requestedOrientation = if (isLandscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
+}
+
+/** Tiny group heading above a dock chip row (10 sp tertiary). */
+@Composable
+private fun DockGroupLabel(text: String) {
+    Text(
+        text = text,
+        fontSize = 10.sp, fontWeight = FontWeight.W700, color = Ink3,
+        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+    )
 }
 
 @Composable

@@ -1,12 +1,18 @@
 package com.flowreader.app.data.store
 
 import android.content.Context
+import android.util.Log
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import com.flowreader.app.data.local.PreferenceKeys
 import com.flowreader.app.data.local.flowReaderDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 /** Sleep-timer modes (ARCHITECTURE.md §4.5). */
 enum class SleepMode(val minutes: Int?) {
@@ -65,8 +71,31 @@ data class Settings(
 class SettingsStore(context: Context) {
     private val dataStore = context.applicationContext.flowReaderDataStore
 
-    val language: Flow<String> = dataStore.data.map { it[PreferenceKeys.UI_LANGUAGE] ?: "zh" }
-    val fontFamily: Flow<FontFamilyOption> = dataStore.data.map {
+    /**
+     * Crash hardening (v1.2): DataStore's `data` flow throws IOException
+     * when the preferences file is unreadable/corrupt (e.g. the process
+     * was killed mid-write). Every settings flow collected from it would
+     * then throw on every collection — a crash loop on launch, with no
+     * way for the user to recover. A corrupt file degrades to "all
+     * defaults" instead; non-IO errors still propagate.
+     */
+    private val safeData: Flow<Preferences> =
+        dataStore.data.catch { e ->
+            if (e is IOException) emit(emptyPreferences()) else throw e
+        }
+
+    /**
+     * A failed settings write (disk full, corrupt file) must never kill
+     * the app: the setting is just lost for this session and the failure
+     * is logged. Every setter below goes through here.
+     */
+    private suspend fun safeEdit(transform: (MutablePreferences) -> Unit) {
+        runCatching { dataStore.edit(transform) }
+            .onFailure { Log.w(TAG, "Settings write failed", it) }
+    }
+
+    val language: Flow<String> = safeData.map { it[PreferenceKeys.UI_LANGUAGE] ?: "zh" }
+    val fontFamily: Flow<FontFamilyOption> = safeData.map {
         when (it[PreferenceKeys.FONT_FAMILY]) {
             "system" -> FontFamilyOption.SYSTEM
             "sans", "rounded" -> FontFamilyOption.SANS
@@ -76,41 +105,41 @@ class SettingsStore(context: Context) {
             else -> FontFamilyOption.SERIF
         }
     }
-    val fontSizeSp: Flow<Int> = dataStore.data.map {
+    val fontSizeSp: Flow<Int> = safeData.map {
         (it[PreferenceKeys.FONT_SIZE_SP] ?: 18).coerceIn(16, 24)
     }
-    val flowSpeed: Flow<Float> = dataStore.data.map {
+    val flowSpeed: Flow<Float> = safeData.map {
         (it[PreferenceKeys.FLOW_SPEED] ?: 1.0f).coerceIn(0.5f, 3.0f)
     }
-    val ttsEngine: Flow<TtsEngine> = dataStore.data.map {
+    val ttsEngine: Flow<TtsEngine> = safeData.map {
         if (it[PreferenceKeys.TTS_ENGINE] == "system") TtsEngine.SYSTEM else TtsEngine.BUILTIN
     }
-    val ttsLangMode: Flow<TtsLangMode> = dataStore.data.map {
+    val ttsLangMode: Flow<TtsLangMode> = safeData.map {
         when (it[PreferenceKeys.TTS_LANG_MODE]) {
             "zh" -> TtsLangMode.ZH
             "en" -> TtsLangMode.EN
             else -> TtsLangMode.AUTO
         }
     }
-    val ttsVoiceName: Flow<String?> = dataStore.data.map { it[PreferenceKeys.TTS_VOICE_NAME] }
-    val kokoroVoiceId: Flow<String> = dataStore.data.map { it[PreferenceKeys.KOKORO_VOICE_ID] ?: "af_heart" }
-    val nightManual: Flow<Boolean?> = dataStore.data.map { it[PreferenceKeys.NIGHT_MANUAL] }
-    val nightAuto: Flow<Boolean> = dataStore.data.map { it[PreferenceKeys.NIGHT_AUTO] ?: false }
-    val autoNext: Flow<Boolean> = dataStore.data.map { it[PreferenceKeys.AUTO_NEXT] ?: false }
-    val ambienceVolume: Flow<Float> = dataStore.data.map {
+    val ttsVoiceName: Flow<String?> = safeData.map { it[PreferenceKeys.TTS_VOICE_NAME] }
+    val kokoroVoiceId: Flow<String> = safeData.map { it[PreferenceKeys.KOKORO_VOICE_ID] ?: "af_heart" }
+    val nightManual: Flow<Boolean?> = safeData.map { it[PreferenceKeys.NIGHT_MANUAL] }
+    val nightAuto: Flow<Boolean> = safeData.map { it[PreferenceKeys.NIGHT_AUTO] ?: false }
+    val autoNext: Flow<Boolean> = safeData.map { it[PreferenceKeys.AUTO_NEXT] ?: false }
+    val ambienceVolume: Flow<Float> = safeData.map {
         (it[PreferenceKeys.AMBIENCE_VOLUME] ?: 0.8f).coerceIn(0f, 1f)
     }
-    val ambienceActiveIds: Flow<Set<String>> = dataStore.data.map {
+    val ambienceActiveIds: Flow<Set<String>> = safeData.map {
         it[PreferenceKeys.AMBIENCE_ACTIVE_IDS].orEmpty()
     }
-    val sleepMode: Flow<SleepMode> = dataStore.data.map {
+    val sleepMode: Flow<SleepMode> = safeData.map {
         runCatching { SleepMode.valueOf(it[PreferenceKeys.SLEEP_MODE] ?: "OFF") }.getOrDefault(SleepMode.OFF)
     }
-    val sleepEndEpochMs: Flow<Long> = dataStore.data.map { it[PreferenceKeys.SLEEP_END_EPOCH_MS] ?: 0L }
-    val lastBookId: Flow<String?> = dataStore.data.map { it[PreferenceKeys.LAST_BOOK_ID] }
-    val minimalBallEdge: Flow<String> = dataStore.data.map { it[PreferenceKeys.MINIMAL_BALL_EDGE] ?: "right" }
-    val ballHidden: Flow<Boolean> = dataStore.data.map { it[PreferenceKeys.BALL_HIDDEN] ?: false }
-    val minimalMode: Flow<Boolean> = dataStore.data.map { it[PreferenceKeys.MINIMAL_MODE] ?: false }
+    val sleepEndEpochMs: Flow<Long> = safeData.map { it[PreferenceKeys.SLEEP_END_EPOCH_MS] ?: 0L }
+    val lastBookId: Flow<String?> = safeData.map { it[PreferenceKeys.LAST_BOOK_ID] }
+    val minimalBallEdge: Flow<String> = safeData.map { it[PreferenceKeys.MINIMAL_BALL_EDGE] ?: "right" }
+    val ballHidden: Flow<Boolean> = safeData.map { it[PreferenceKeys.BALL_HIDDEN] ?: false }
+    val minimalMode: Flow<Boolean> = safeData.map { it[PreferenceKeys.MINIMAL_MODE] ?: false }
 
     val settings: Flow<Settings> = combine(
         language, fontFamily, fontSizeSp, flowSpeed, ttsEngine, ttsLangMode,
@@ -143,91 +172,93 @@ class SettingsStore(context: Context) {
     }
 
     suspend fun setLanguage(language: String) {
-        dataStore.edit { it[PreferenceKeys.UI_LANGUAGE] = if (language == "en") "en" else "zh" }
+        safeEdit { it[PreferenceKeys.UI_LANGUAGE] = if (language == "en") "en" else "zh" }
     }
 
     suspend fun setFontFamily(family: FontFamilyOption) {
-        dataStore.edit { it[PreferenceKeys.FONT_FAMILY] = family.name.lowercase() }
+        safeEdit { it[PreferenceKeys.FONT_FAMILY] = family.name.lowercase() }
     }
 
     suspend fun setFontSizeSp(sizeSp: Int) {
-        dataStore.edit { it[PreferenceKeys.FONT_SIZE_SP] = sizeSp.coerceIn(16, 24) }
+        safeEdit { it[PreferenceKeys.FONT_SIZE_SP] = sizeSp.coerceIn(16, 24) }
     }
 
     suspend fun setFlowSpeed(speed: Float) {
-        dataStore.edit { it[PreferenceKeys.FLOW_SPEED] = speed.coerceIn(0.5f, 3.0f) }
+        safeEdit { it[PreferenceKeys.FLOW_SPEED] = speed.coerceIn(0.5f, 3.0f) }
     }
 
     suspend fun setTtsEngine(engine: TtsEngine) {
-        dataStore.edit { it[PreferenceKeys.TTS_ENGINE] = engine.name.lowercase() }
+        safeEdit { it[PreferenceKeys.TTS_ENGINE] = engine.name.lowercase() }
     }
 
     suspend fun setTtsLangMode(mode: TtsLangMode) {
-        dataStore.edit { it[PreferenceKeys.TTS_LANG_MODE] = mode.name.lowercase() }
+        safeEdit { it[PreferenceKeys.TTS_LANG_MODE] = mode.name.lowercase() }
     }
 
     suspend fun setTtsVoiceName(voiceName: String?) {
-        dataStore.edit {
+        safeEdit {
             if (voiceName == null) it.remove(PreferenceKeys.TTS_VOICE_NAME)
             else it[PreferenceKeys.TTS_VOICE_NAME] = voiceName
         }
     }
 
     suspend fun setKokoroVoiceId(voiceId: String) {
-        dataStore.edit { it[PreferenceKeys.KOKORO_VOICE_ID] = voiceId }
+        safeEdit { it[PreferenceKeys.KOKORO_VOICE_ID] = voiceId }
     }
 
     /** Manual night override; null clears it (auto-switch decides, spec §6.3). */
     suspend fun setNightManual(manual: Boolean?) {
-        dataStore.edit {
+        safeEdit {
             if (manual == null) it.remove(PreferenceKeys.NIGHT_MANUAL)
             else it[PreferenceKeys.NIGHT_MANUAL] = manual
         }
     }
 
     suspend fun setNightAuto(auto: Boolean) {
-        dataStore.edit { it[PreferenceKeys.NIGHT_AUTO] = auto }
+        safeEdit { it[PreferenceKeys.NIGHT_AUTO] = auto }
     }
 
     suspend fun setAutoNext(autoNext: Boolean) {
-        dataStore.edit { it[PreferenceKeys.AUTO_NEXT] = autoNext }
+        safeEdit { it[PreferenceKeys.AUTO_NEXT] = autoNext }
     }
 
     suspend fun setAmbienceVolume(volume: Float) {
-        dataStore.edit { it[PreferenceKeys.AMBIENCE_VOLUME] = volume.coerceIn(0f, 1f) }
+        safeEdit { it[PreferenceKeys.AMBIENCE_VOLUME] = volume.coerceIn(0f, 1f) }
     }
 
     suspend fun setAmbienceActiveIds(ids: Set<String>) {
-        dataStore.edit { it[PreferenceKeys.AMBIENCE_ACTIVE_IDS] = ids }
+        safeEdit { it[PreferenceKeys.AMBIENCE_ACTIVE_IDS] = ids }
     }
 
     suspend fun setSleep(mode: SleepMode, endEpochMs: Long = 0L) {
-        dataStore.edit {
+        safeEdit {
             it[PreferenceKeys.SLEEP_MODE] = mode.name
             it[PreferenceKeys.SLEEP_END_EPOCH_MS] = endEpochMs
         }
     }
 
     suspend fun setLastBookId(bookId: String?) {
-        dataStore.edit {
+        safeEdit {
             if (bookId == null) it.remove(PreferenceKeys.LAST_BOOK_ID)
             else it[PreferenceKeys.LAST_BOOK_ID] = bookId
         }
     }
 
     suspend fun setMinimalBallEdge(edge: String) {
-        dataStore.edit { it[PreferenceKeys.MINIMAL_BALL_EDGE] = if (edge == "left") "left" else "right" }
+        safeEdit { it[PreferenceKeys.MINIMAL_BALL_EDGE] = if (edge == "left") "left" else "right" }
     }
 
     suspend fun setBallHidden(hidden: Boolean) {
-        dataStore.edit { it[PreferenceKeys.BALL_HIDDEN] = hidden }
+        safeEdit { it[PreferenceKeys.BALL_HIDDEN] = hidden }
     }
 
     suspend fun setMinimalMode(minimal: Boolean) {
-        dataStore.edit { it[PreferenceKeys.MINIMAL_MODE] = minimal }
+        safeEdit { it[PreferenceKeys.MINIMAL_MODE] = minimal }
     }
 
     companion object {
+        private const val TAG = "SettingsStore"
+
         /**
          * Night-mode resolution (spec §6.3): manual override always wins;
          * with auto-switch on, night is active 22:00–07:00 local time;

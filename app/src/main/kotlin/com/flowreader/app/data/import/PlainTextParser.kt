@@ -15,6 +15,14 @@ import java.io.BufferedReader
  *   consecutive table lines form one group → one chart block / review node
  */
 object PlainTextParser {
+    /**
+     * Sanity cap on parsed elements — same reason as DocxParser's cap:
+     * a pathological file must fail the import, not OOM the app. Real
+     * books are far below this. Parsing stops here; the caller still
+     * gets a usable (truncated) book rather than a crash.
+     */
+    private const val MAX_ELEMENTS = 200_000
+
     /** Split a `|`-separated table line into trimmed cells (drops the empty cells from leading/trailing pipes). */
     fun splitCells(line: String): List<String> {
         val parts = line.split('|').map { it.trim() }
@@ -42,6 +50,7 @@ object PlainTextParser {
             tableGroup = ArrayList()
         }
         for (raw in lines) {
+            if (elements.size >= MAX_ELEMENTS) break
             val line = raw.trim()
             if (line.isEmpty() || "书页" in line) continue
             if (ChapterSplitter.isTableLine(line)) {

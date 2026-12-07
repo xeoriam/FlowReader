@@ -82,6 +82,7 @@ import com.flowreader.app.FlowReaderApp
 import com.flowreader.app.R
 import com.flowreader.app.audio.SplashAudio
 import com.flowreader.app.data.import.BookImporter
+import com.flowreader.app.data.model.Book
 import com.flowreader.app.data.model.Chapter
 import com.flowreader.app.ui.AppState
 import com.flowreader.app.ui.I18n
@@ -108,14 +109,23 @@ import java.util.Locale
 
 /**
  * Home screen — ARCHITECTURE.md §1.2.
- * Chapter list is exactly the 4 preview rows (A4: chapters 5–47 are not
- * invented; they appear only after a real import).
+ * The hero card shows the ACTUAL current book (v1.2 #3): title, subtitle,
+ * character count and progress all come from [AppState.book], never from
+ * the hardcoded sample-book strings — importing a book updates the hero
+ * as soon as Room emits it. Chapter list is exactly the 4 preview rows
+ * for the sample book (A4: chapters 5–47 are not invented; they appear
+ * only after a real import).
  * Date is the real current date (A2), greeting follows the hour.
- * "我的" tab is a no-op, matching the preview (A1).
+ * "我的" opens the bookshelf (v1.2 #4).
+ *
+ * [rememberImportLauncher] is shared with the bookshelf so both screens
+ * import through the same flow (toast → wait for the Room active book to
+ * switch → open the Reader at chapter 1).
  */
 @Composable
 fun HomeScreen(
     onOpenReader: (chapter: Int, para: Int, panel: OpenPanel, minimal: Boolean, play: Boolean) -> Unit,
+    onOpenBookshelf: () -> Unit,
 ) {
     val lang by AppState.language.collectAsStateWithLifecycle()
     val night by AppState.night.collectAsStateWithLifecycle()
@@ -124,6 +134,7 @@ fun HomeScreen(
     val progress by AppState.progress.collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
     var showSplash by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     // Crash context (gap 2): entering Home means the user is not reading —
     // a crash here must log screen=home, not a stale reader chapter.
@@ -132,45 +143,9 @@ fun HomeScreen(
         CrashContext.clearReading()
     }
 
-    // ---- Import entry point (item 1): pick a TXT/MD/DOCX, parse it into a
-    // Book via BookImporter, toast the result, then open the Reader at the
-    // imported book's first chapter (number 1).
-    val context = LocalContext.current
-    val importScope = rememberCoroutineScope()
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        // Confirm the pick registered at once — a big DOCX can take seconds
-        // to parse, and before this the screen gave no feedback at all.
-        AppState.toast("toast.import.start")
-        importScope.launch {
-            val importer = (context.applicationContext as FlowReaderApp).container.bookImporter
-            try {
-                val result = importer.importDocument(uri)
-                AppState.toast(
-                    "toast.import.success",
-                    AppState.language.value,
-                    result.title, result.chapterCount, result.paragraphCount, result.nodeCount,
-                )
-                // Wait for the Room active book to switch to the imported
-                // book (item 7 binding) before opening the Reader, so the
-                // Reader loads the imported book and not the stale sample.
-                withTimeoutOrNull(5_000) {
-                    AppState.book.first { it?.id == result.bookId }
-                }
-                onOpenReader(1, 0, OpenPanel.NONE, false, false)
-            } catch (e: BookImporter.ImportException) {
-                AppState.showToast(
-                    if (AppState.language.value == "en") e.failure.messageEn
-                    else e.failure.messageZh,
-                )
-            }
-        }
-    }
-    val launchImport = {
-        importLauncher.launch(BookImporter.IMPORT_MIME_TYPES)
-    }
+    // ---- Import entry point (item 1): shared with the bookshelf —
+    // see [rememberImportLauncher].
+    val launchImport = rememberImportLauncher(onOpenReader)
 
     Box(
         Modifier
@@ -210,12 +185,40 @@ fun HomeScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            // Hero card.
-            val heroFrac = heroProgress(book?.chapters, progress?.chapterIndex, progress?.paraIndex)
-            val heroMeta = if (progress == null || history.isEmpty()) {
-                I18n.t("hero.meta.fresh", lang)
+            // Hero card — v1.2 #3: everything here comes from the ACTUAL
+            // current book (AppState.book). The old code rendered the
+            // hardcoded sample-book strings (hero.title / hero.sub /
+            // hero.chars / hero.meta.fresh), so the card always said
+            // "2027 考研政治核心背诵笔记" no matter what was imported.
+            // With no book at all (empty library) the card becomes an
+            // import prompt instead of showing the sample title.
+            val heroFrac = heroProgress(book, progress?.chapterIndex, progress?.paraIndex)
+            // Plain local copy: smart casts do not apply to the delegated
+            // `book` val, so the null-checked uses below go through this.
+            val currentBook = book
+            val heroTitle = currentBook?.title?.takeIf { it.isNotBlank() }
+                ?: I18n.t("card.import.b", lang)
+            val heroTag = if (currentBook?.isImported == true) {
+                // "背诵部分" is sample-book-only; an imported book just says "正在读".
+                if (lang == "en") "Now reading" else "正在读"
             } else {
-                val ch = book?.chapters?.getOrNull(progress!!.chapterIndex)
+                I18n.t("hero.tag", lang)
+            }
+            val heroSub = when {
+                currentBook == null -> I18n.t("card.import.s", lang)
+                !currentBook.editor.isNullOrBlank() || !currentBook.partLabel.isNullOrBlank() ->
+                    listOfNotNull(currentBook.editor, currentBook.partLabel).joinToString(" · ")
+                lang == "en" -> "${currentBook.chapters.size} chapters · ${currentBook.totalParagraphs} paras"
+                else -> "${currentBook.chapters.size} 章 · ${currentBook.totalParagraphs} 段"
+            }
+            val heroChars = if (currentBook == null) "" else formatCharCount(currentBook.totalChars, lang)
+            val heroMeta = if (currentBook == null) {
+                ""
+            } else if (progress == null || history.isEmpty()) {
+                if (lang == "en") "Not started · 0 / ${currentBook.totalParagraphs} paras"
+                else "尚未开始 · 0 / ${currentBook.totalParagraphs} 段"
+            } else {
+                val ch = currentBook.chapters.getOrNull(progress!!.chapterIndex)
                 val time = java.text.SimpleDateFormat("HH:mm", Locale.getDefault())
                     .format(java.util.Date(progress!!.updatedAt))
                 I18n.t(
@@ -241,27 +244,29 @@ fun HomeScreen(
                         .background(OrangeAccent.copy(alpha = 0.35f)),
                 )
                 Column {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            I18n.t("hero.tag", lang),
-                            fontSize = 11.sp, fontWeight = FontWeight.W700, color = Color.White,
-                        )
+                    if (currentBook != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                heroTag,
+                                fontSize = 11.sp, fontWeight = FontWeight.W700, color = Color.White,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
                     }
-                    Spacer(Modifier.height(12.dp))
                     Text(
-                        text = I18n.t("hero.title", lang),
+                        text = heroTitle,
                         fontSize = 21.sp, fontWeight = FontWeight.W800,
                         lineHeight = 29.sp, color = Color.White,
                         modifier = Modifier.fillMaxWidth(0.85f),
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = I18n.t("hero.sub", lang),
+                        text = heroSub,
                         fontSize = 13.sp, color = Color.White.copy(alpha = 0.72f),
                     )
                     Spacer(Modifier.height(14.dp))
@@ -288,7 +293,7 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = I18n.t("hero.chars", lang),
+                            text = heroChars,
                             fontSize = 12.sp, color = Color.White.copy(alpha = 0.75f),
                         )
                     }
@@ -300,8 +305,12 @@ fun HomeScreen(
                             .clip(RoundedCornerShape(999.dp))
                             .background(OrangeAccent)
                             .uiClick {
-                                val target = lastPosition(book?.chapters, history)
-                                onOpenReader(target.first, target.second, OpenPanel.NONE, false, true)
+                                if (currentBook == null) {
+                                    launchImport()
+                                } else {
+                                    val target = lastPosition(currentBook.chapters, history)
+                                    onOpenReader(target.first, target.second, OpenPanel.NONE, false, true)
+                                }
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
@@ -309,7 +318,11 @@ fun HomeScreen(
                         Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (history.isEmpty()) I18n.t("hero.cta", lang) else I18n.t("hero.continue", lang),
+                            text = when {
+                                currentBook == null -> I18n.t("card.import.b", lang)
+                                history.isEmpty() -> I18n.t("hero.cta", lang)
+                                else -> I18n.t("hero.continue", lang)
+                            },
                             fontSize = 15.sp, fontWeight = FontWeight.W900, color = Color.White,
                         )
                     }
@@ -379,54 +392,62 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = I18n.t("home.chapters.note", lang),
+                    text = if (lang == "en") "${book?.chapters?.size ?: 0} chapters"
+                    else "共 ${book?.chapters?.size ?: 0} 章",
                     fontSize = 12.sp, color = Ink3,
                 )
             }
             Spacer(Modifier.height(8.dp))
-            // Chapter list — exactly the 4 preview rows.
+            // Chapter list — exactly the 4 preview rows for the sample
+            // book; an imported book lists its own real chapters.
+            // The ch.1 / ch.4 redirects ("not in the preview, opening
+            // ch. 2 / 3") are sample-book-only: an imported book's
+            // chapters 1 and 4 have real content and open directly.
+            val isSampleBook = book?.isImported == false
             (book?.chapters ?: emptyList()).forEach { ch ->
                 ChapterRow(chapter = ch, lang = lang) {
-                    when (ch.number) {
-                        1 -> {
-                            AppState.toast("toast.ch1")
-                            onOpenReader(2, 0, OpenPanel.NONE, false, false)
+                    if (isSampleBook) {
+                        when (ch.number) {
+                            1 -> {
+                                AppState.toast("toast.ch1")
+                                onOpenReader(2, 0, OpenPanel.NONE, false, false)
+                            }
+                            4 -> {
+                                AppState.toast("toast.ch4")
+                                onOpenReader(3, 0, OpenPanel.NONE, false, false)
+                            }
+                            else -> onOpenReader(ch.number, 0, OpenPanel.NONE, false, false)
                         }
-                        4 -> {
-                            AppState.toast("toast.ch4")
-                            onOpenReader(3, 0, OpenPanel.NONE, false, false)
-                        }
-                        else -> onOpenReader(ch.number, 0, OpenPanel.NONE, false, false)
+                    } else {
+                        onOpenReader(ch.number, 0, OpenPanel.NONE, false, false)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
             }
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = I18n.t("home.foot", lang),
-                fontSize = 12.sp, color = Ink3,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            // The "sample content is excerpted" footer only applies to the
+            // sample book — an imported book is the user's full document.
+            if (isSampleBook) {
+                Text(
+                    text = I18n.t("home.foot", lang),
+                    fontSize = 12.sp, color = Ink3,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Spacer(Modifier.height(16.dp))
         }
-        // Bottom tab bar (Home only).
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surface)
-                .border(1.dp, LineColor)
-                .padding(vertical = 6.dp),
-        ) {
-            TabItem(icon = Icons.Filled.Home, label = I18n.t("tab.home", lang), active = true, playSound = false, onClick = {})
-            TabItem(icon = Icons.Filled.Book, label = I18n.t("tab.read", lang), active = false, onClick = {
+        // Bottom tab bar (shared with the bookshelf).
+        BottomTabBar(
+            active = BottomTab.HOME,
+            onHome = {},
+            onRead = {
                 val target = lastPosition(book?.chapters, history)
                 onOpenReader(target.first, target.second, OpenPanel.NONE, false, false)
-            })
-            TabItem(icon = Icons.Filled.AddCircleOutline, label = I18n.t("tab.import", lang), active = false, onClick = launchImport)
-            // 我的: no handler at all in the preview (A1) — deliberately a no-op.
-            TabItem(icon = Icons.Filled.Person, label = I18n.t("tab.me", lang), active = false, playSound = false, onClick = {})
-        }
+            },
+            onImport = launchImport,
+            onBookshelf = onOpenBookshelf,
+        )
       }
       if (showSplash) {
           val container = (context.applicationContext as FlowReaderApp).container
@@ -440,7 +461,86 @@ fun HomeScreen(
     }
 }
 
-private fun lastPosition(
+/**
+ * Shared document-import launcher (Home + bookshelf).
+ *
+ * Picks a TXT/MD/DOCX, parses it into a Book via BookImporter, toasts the
+ * result, then opens the Reader at the imported book's first chapter
+ * (number 1). Waits for the Room active book to switch to the imported
+ * book (item 7 binding) before opening the Reader, so the Reader loads
+ * the imported book and not the stale sample.
+ */
+@Composable
+internal fun rememberImportLauncher(
+    onOpenReader: (chapter: Int, para: Int, panel: OpenPanel, minimal: Boolean, play: Boolean) -> Unit,
+): () -> Unit {
+    val context = LocalContext.current
+    val importScope = rememberCoroutineScope()
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        // Confirm the pick registered at once — a big DOCX can take seconds
+        // to parse, and before this the screen gave no feedback at all.
+        AppState.toast("toast.import.start")
+        importScope.launch {
+            val importer = (context.applicationContext as FlowReaderApp).container.bookImporter
+            try {
+                val result = importer.importDocument(uri)
+                AppState.toast(
+                    "toast.import.success",
+                    AppState.language.value,
+                    result.title, result.chapterCount, result.paragraphCount, result.nodeCount,
+                )
+                withTimeoutOrNull(5_000) {
+                    AppState.book.first { it?.id == result.bookId }
+                }
+                onOpenReader(1, 0, OpenPanel.NONE, false, false)
+            } catch (e: BookImporter.ImportException) {
+                AppState.showToast(
+                    if (AppState.language.value == "en") e.failure.messageEn
+                    else e.failure.messageZh,
+                )
+            }
+        }
+    }
+    return { importLauncher.launch(BookImporter.IMPORT_MIME_TYPES) }
+}
+
+/** Bottom-tab destinations shared by Home and the bookshelf. */
+internal enum class BottomTab { HOME, READ, IMPORT, BOOKSHELF }
+
+/**
+ * The bottom tab bar (Home + bookshelf share it so the tabs always behave
+ * the same). [active] is the tab this screen is on; IMPORT is an action,
+ * not a destination, so it is never the active tab.
+ */
+@Composable
+internal fun BottomTabBar(
+    active: BottomTab,
+    onHome: () -> Unit,
+    onRead: () -> Unit,
+    onImport: () -> Unit,
+    onBookshelf: () -> Unit,
+) {
+    val lang by AppState.language.collectAsStateWithLifecycle()
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .border(1.dp, LineColor)
+            .padding(vertical = 6.dp),
+    ) {
+        TabItem(icon = Icons.Filled.Home, label = I18n.t("tab.home", lang), active = active == BottomTab.HOME, playSound = active != BottomTab.HOME, onClick = onHome)
+        TabItem(icon = Icons.Filled.Book, label = I18n.t("tab.read", lang), active = false, onClick = onRead)
+        TabItem(icon = Icons.Filled.AddCircleOutline, label = I18n.t("tab.import", lang), active = false, onClick = onImport)
+        TabItem(icon = Icons.Filled.Person, label = I18n.t("tab.me", lang), active = active == BottomTab.BOOKSHELF, playSound = active != BottomTab.BOOKSHELF, onClick = onBookshelf)
+    }
+}
+
+/** Last reading position from history (shared by Home and the bookshelf). */
+internal fun lastPosition(
     chapters: List<Chapter>?,
     history: List<com.flowreader.app.data.model.HistoryEntry>,
 ): Pair<Int, Int> {
@@ -452,14 +552,39 @@ private fun lastPosition(
     return 2 to 0
 }
 
+/**
+ * Whole-book progress 0..1 for the hero bar (v1.2 #3): paragraphs in
+ * chapters before the saved one + paragraphs read in it, over all
+ * readable paragraphs. The old version was chapter-relative only, so the
+ * bar barely moved in a 47-chapter book. Out-of-range indices are
+ * clamped; no progress yet reads as the 0.02 floor so the bar stays visible.
+ */
 private fun heroProgress(
-    chapters: List<Chapter>?,
+    book: Book?,
     chapterIndex: Int?,
     paraIndex: Int?,
 ): Float {
+    val chapters = book?.chapters ?: return 0.02f
+    if (chapters.isEmpty()) return 0.02f
+    val total = chapters.sumOf { it.paraCount }.coerceAtLeast(1)
     if (chapterIndex == null || paraIndex == null) return 0.02f
-    val ch = chapters?.getOrNull(chapterIndex) ?: return 0.02f
-    return ((paraIndex + 1).toFloat() / ch.paraCount.coerceAtLeast(1)).coerceAtLeast(0.02f)
+    val idx = chapterIndex.coerceIn(0, chapters.size - 1)
+    val ch = chapters.getOrNull(idx) ?: return 0.02f
+    val before = chapters.take(idx).sumOf { it.paraCount }
+    val done = (before + (paraIndex + 1).coerceIn(0, ch.paraCount)).coerceIn(0, total)
+    return (done.toFloat() / total).coerceIn(0.02f, 1f)
+}
+
+/** "约 6.7 万字" / "≈ 67,000 chars" from the real character count. */
+private fun formatCharCount(totalChars: Int, lang: String): String {
+    val n = totalChars.coerceAtLeast(0)
+    return if (lang == "en") {
+        "≈ ${"%,d".format(n)} chars"
+    } else if (n >= 10_000) {
+        "约 ${"%.1f".format(n / 10_000.0)} 万字"
+    } else {
+        "约 $n 字"
+    }
 }
 
 private fun homeDate(lang: String): String {

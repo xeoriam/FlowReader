@@ -126,13 +126,20 @@ class ReaderPlayer(context: Context) : SimpleBasePlayer(context.applicationConte
     /**
      * Update the lock-screen metadata and the paragraph playlist. Called on
      * chapter change, paragraph change and import. A no-op after release.
+     *
+     * The playlist is materialised in full on every [getState], so the
+     * paragraph count is capped at [MAX_PLAYLIST_ITEMS]: a giant imported
+     * chapter (thousands of paragraphs) would otherwise rebuild a huge
+     * playlist on every paragraph change. The reader itself is unaffected
+     * — only the lock-screen next/previous window is truncated, and the
+     * current index is clamped into it.
      */
     fun setNowPlaying(bookTitle: String, chapterTitle: String, paraIndex: Int, totalParas: Int) {
         if (released) return
         this.bookTitle = bookTitle
         this.chapterTitle = chapterTitle
-        this.paraIndex = paraIndex.coerceAtLeast(0)
-        this.totalParas = totalParas.coerceAtLeast(1)
+        this.totalParas = totalParas.coerceIn(1, MAX_PLAYLIST_ITEMS)
+        this.paraIndex = paraIndex.coerceIn(0, this.totalParas - 1)
         runCatching { invalidateState() }
     }
 
@@ -209,5 +216,8 @@ class ReaderPlayer(context: Context) : SimpleBasePlayer(context.applicationConte
 
     companion object {
         private const val TAG = "ReaderPlayer"
+
+        /** Max paragraphs in the lock-screen playlist (see [setNowPlaying]). */
+        private const val MAX_PLAYLIST_ITEMS = 2000
     }
 }

@@ -11,6 +11,7 @@ import com.flowreader.app.data.model.HistoryEntry
 import com.flowreader.app.data.model.ReadingProgress
 import com.flowreader.app.data.model.ReviewNode
 import com.flowreader.app.data.model.SleepMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -144,6 +145,10 @@ object AppState {
     private val _bookmarkNote = MutableStateFlow("")
     val bookmarkNote: StateFlow<String> = _bookmarkNote.asStateFlow()
 
+    // ---- bookshelf (v1.2 #4): all books (imported + sample) with progress ----
+    private val _allBooks = MutableStateFlow<List<BookRepository.BookSummary>>(emptyList())
+    val allBooks: StateFlow<List<BookRepository.BookSummary>> = _allBooks.asStateFlow()
+
     // ---- toast ----
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
@@ -190,7 +195,26 @@ object AppState {
         bookRepository = repository
         scope.launch(Dispatchers.IO) {
             repository.observeActiveBook().collect { bwc ->
-                val mapped = bwc?.let { repository.mapToUiBook(it) } ?: return@collect
+                val mapped = try {
+                    bwc?.let { repository.mapToUiBook(it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (mapped == null) {
+                    // No active book. Only clear the UI when the library is
+                    // genuinely empty (e.g. the only book was just deleted
+                    // from the bookshelf); while books exist, a null is a
+                    // transient / seed race and must not blank a shown book.
+                    if (runCatching { repository.countBooks() }.getOrDefault(1) == 0) {
+                        userDataJob?.cancel()
+                        clearHistoryAndBookmarks()
+                        _book.value = null
+                        _nodes.value = emptyMap()
+                    }
+                    return@collect
+                }
                 val prevId = _book.value?.id
                 if (prevId != mapped.id) {
                     // Stop the previous book's user-data collectors before
@@ -202,6 +226,40 @@ object AppState {
                 _book.value = mapped
                 _nodes.value = mapped.chapters.associate { it.id to it.nodes.map { n -> n.copy() } }
             }
+        }
+        // Bookshelf list (v1.2 #4): every book with its progress, kept live
+        // so an import / delete / reading session updates the shelf.
+        scope.launch(Dispatchers.IO) {
+            try {
+                repository.observeAllBooks().collect { summaries ->
+                    _allBooks.value = summaries
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("AppState", "observeAllBooks failed; shelf stays as-is", e)
+            }
+        }
+    }
+
+    /**
+     * Make [bookId] the active book (bookshelf tap-to-open). The Room
+     * active-book flow re-emits, so Home + Reader follow without a restart.
+     */
+    fun setActiveBook(bookId: String) {
+        val repo = bookRepository ?: return
+        scope.launch(Dispatchers.IO) { repo.setActiveBook(bookId) }
+    }
+
+    /**
+     * Delete an imported book from the bookshelf. [onResult] runs on the
+     * main thread with true when the book is gone.
+     */
+    fun deleteBook(bookId: String, onResult: (Boolean) -> Unit = {}) {
+        val repo = bookRepository ?: run { onResult(false); return }
+        scope.launch(Dispatchers.IO) {
+            val ok = repo.deleteBook(bookId)
+            scope.launch { onResult(ok) }
         }
     }
 

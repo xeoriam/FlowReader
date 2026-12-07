@@ -28,6 +28,14 @@ interface BookDao {
     fun observeBook(bookId: String): Flow<BookEntity?>
 
     /**
+     * All books for the bookshelf (v1.2 #4): imported books first (newest
+     * first), the sample book last. The repository maps this to
+     * [BookSummary] with per-book progress.
+     */
+    @Query("SELECT * FROM books ORDER BY isImported DESC, importedAt DESC")
+    fun observeAllBooks(): Flow<List<BookEntity>>
+
+    /**
      * Fallback active book: the sample book first (it is never overwritten by
      * an import), then the most recently imported book.
      */
