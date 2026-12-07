@@ -24,8 +24,15 @@ enum class TtsEngine { BUILTIN, SYSTEM }
 /** TTS language mode (spec §4.1). */
 enum class TtsLangMode { AUTO, ZH, EN }
 
-/** Reader font family (spec §6.4). */
-enum class FontFamilyOption { SERIF, SANS, HAND, ROUNDED }
+/**
+ * Reader font family (spec §6.4; acceptance #9).
+ * Mirrors ui.AppState.FontChoice; the stored string is the enum's
+ * lowercase name ("system" | "sans" | "serif" | "mono" | "hand").
+ * All five are device system faces — nothing is downloaded or bundled.
+ * Legacy "rounded" (never persisted in practice — AppState did not write
+ * the font before the #9 fix) reads back as SANS.
+ */
+enum class FontFamilyOption { SYSTEM, SANS, SERIF, MONO, HAND }
 
 /** All user settings as one snapshot (for ViewModels that need several at once). */
 data class Settings(
@@ -61,9 +68,11 @@ class SettingsStore(context: Context) {
     val language: Flow<String> = dataStore.data.map { it[PreferenceKeys.UI_LANGUAGE] ?: "zh" }
     val fontFamily: Flow<FontFamilyOption> = dataStore.data.map {
         when (it[PreferenceKeys.FONT_FAMILY]) {
-            "sans" -> FontFamilyOption.SANS
+            "system" -> FontFamilyOption.SYSTEM
+            "sans", "rounded" -> FontFamilyOption.SANS
+            "serif" -> FontFamilyOption.SERIF
+            "mono" -> FontFamilyOption.MONO
             "hand" -> FontFamilyOption.HAND
-            "rounded" -> FontFamilyOption.ROUNDED
             else -> FontFamilyOption.SERIF
         }
     }

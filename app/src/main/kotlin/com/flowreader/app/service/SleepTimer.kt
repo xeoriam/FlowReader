@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Sleep timer (ARCHITECTURE.md §4.5).
@@ -50,16 +51,22 @@ class SleepTimer(private val scope: CoroutineScope) {
     private var endEpochMs: Long = 0L
     private var onFire: (() -> Unit)? = null
 
-    /** Start a timed sleep. [onFire] runs once when the timer fires. */
+    /**
+     * Start a timed sleep. [onFire] runs once when the timer fires.
+     * Never throws: a non-positive duration is a no-op, and an
+     * unsupported minute value rounds to the nearest supported mode
+     * (15/30/45/60) while the timer itself still fires at the requested
+     * duration — a stray value from the UI must not crash the reader.
+     */
     fun startMinutes(minutes: Int, onFire: () -> Unit) {
         cancel()
-        require(minutes > 0) { "Sleep timer minutes must be > 0" }
+        if (minutes <= 0) return
         val mode = when (minutes) {
             15 -> SleepMode.MIN_15
             30 -> SleepMode.MIN_30
             45 -> SleepMode.MIN_45
             60 -> SleepMode.MIN_60
-            else -> throw IllegalArgumentException("Unsupported sleep minutes: $minutes")
+            else -> nearestSupportedMode(minutes)
         }
         _mode.value = mode
         endEpochMs = System.currentTimeMillis() + minutes * 60_000L
@@ -67,14 +74,23 @@ class SleepTimer(private val scope: CoroutineScope) {
         startTicker()
     }
 
+    private fun nearestSupportedMode(minutes: Int): SleepMode =
+        listOf(
+            15 to SleepMode.MIN_15,
+            30 to SleepMode.MIN_30,
+            45 to SleepMode.MIN_45,
+            60 to SleepMode.MIN_60,
+        ).minByOrNull { abs(it.first - minutes) }?.second ?: SleepMode.MIN_15
+
     /**
      * Debug only (spec §9 checklist item 7: "test with a debug short timer").
      * A timed sleep of [seconds] seconds; reported as the nearest minute
      * mode for the UI labels. Never exposed in the Sleep panel.
+     * A non-positive value is a no-op, never a crash.
      */
     fun startTestTimer(seconds: Long, onFire: () -> Unit) {
         cancel()
-        require(seconds > 0) { "Test timer seconds must be > 0" }
+        if (seconds <= 0) return
         _mode.value = SleepMode.MIN_15
         endEpochMs = System.currentTimeMillis() + seconds * 1_000L
         this.onFire = onFire
@@ -112,36 +128,46 @@ class SleepTimer(private val scope: CoroutineScope) {
     /**
      * Restore a persisted timer after restart. Returns true when a timed
      * sleep was resumed; false when there was nothing to restore (or the
-     * end time already passed — treated as fired, mode off).
+     * end time already passed — treated as fired, mode off). Never throws:
+     * a corrupt persisted value just means "no timer".
      */
     fun restore(mode: SleepMode, persistedEndEpochMs: Long, onFire: () -> Unit): Boolean {
-        cancel()
-        if (mode == SleepMode.CHAPTER_END) {
-            startChapterEnd(onFire)
-            return true
+        return try {
+            cancel()
+            if (mode == SleepMode.CHAPTER_END) {
+                startChapterEnd(onFire)
+                return true
+            }
+            if (mode.minutes == null || persistedEndEpochMs <= 0) return false
+            val remaining = persistedEndEpochMs - System.currentTimeMillis()
+            if (remaining <= 0) return false // end time passed: treated as fired
+            _mode.value = mode
+            endEpochMs = persistedEndEpochMs
+            this.onFire = onFire
+            startTicker()
+            true
+        } catch (_: Exception) {
+            cancel()
+            false
         }
-        val minutes = mode.minutes ?: return false
-        val remaining = persistedEndEpochMs - System.currentTimeMillis()
-        if (remaining <= 0) return false // end time passed: treated as fired
-        _mode.value = mode
-        endEpochMs = persistedEndEpochMs
-        this.onFire = onFire
-        startTicker()
-        return true
     }
 
     private fun startTicker() {
-        tickJob = scope.launch {
-            while (true) {
-                val remaining = endEpochMs - System.currentTimeMillis()
-                if (remaining <= 0) {
-                    fire()
-                    return@launch
+        // Launching on a cancelled scope throws; a dead scope just means
+        // the timer cannot run (app shutting down) — never a crash.
+        tickJob = runCatching {
+            scope.launch {
+                while (true) {
+                    val remaining = endEpochMs - System.currentTimeMillis()
+                    if (remaining <= 0) {
+                        fire()
+                        return@launch
+                    }
+                    _remainingMs.value = remaining
+                    delay(1_000)
                 }
-                _remainingMs.value = remaining
-                delay(1_000)
             }
-        }
+        }.getOrNull()
     }
 
     private fun fire() {
@@ -152,6 +178,10 @@ class SleepTimer(private val scope: CoroutineScope) {
         endEpochMs = 0L
         val callback = onFire
         onFire = null
-        callback?.invoke()
+        // The fire callback pauses narration / fades ambience; if it
+        // throws, the timer has already reset — do not let the exception
+        // escape into the ticker coroutine (an uncaught coroutine
+        // exception kills the process).
+        runCatching { callback?.invoke() }
     }
 }

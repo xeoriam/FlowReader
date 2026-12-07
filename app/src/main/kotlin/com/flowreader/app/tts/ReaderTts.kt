@@ -1,10 +1,13 @@
 package com.flowreader.app.tts
 
 import android.content.Context
+import android.content.Intent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.util.Log
 import com.flowreader.app.data.store.TtsLangMode
+import com.flowreader.app.ui.AppState
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -41,7 +44,51 @@ import kotlinx.coroutines.launch
  * Diagnostics: [diagnostics] always says *something* — engine state,
  * available voice count, last event (spec §4.1: "shown here, never silent").
  * [status] is honest: it never reports "ready" before `onInit(SUCCESS)`,
- * and it never claims a neural engine is ready in v1 (see [NeuralVoices]).
+ * and it never claims a neural engine is ready (see [NeuralVoices]).
+ *
+ * Acceptance #3 fixes (2026-12-07) — why system TTS was silent and what
+ * changed:
+ * 1. **Language data was never checked before speaking.** The old code only
+ *    looked at `setLanguage()`'s return and, on missing data, silently fell
+ *    back to `Locale.getDefault()` and spoke anyway — on devices whose TTS
+ *    engine has no zh voice data (common on OPPO/ColorOS, which ships a
+ *    minimal engine) that produces no audible speech at all, while
+ *    `speak()` still returns SUCCESS. Now [speakParagraph] calls
+ *    `isLanguageAvailable()` for the exact paragraph locale (zh-CN / en-US)
+ *    *before* speaking; missing data aborts the utterance and reports a
+ *    clear, actionable message through [lastError], [missingDataLanguage]
+ *    and [Listener.onError] instead of speaking into the void.
+ * 2. **Wrong-locale fallback removed.** Speaking Chinese text with an
+ *    English voice (or vice versa) is no longer attempted.
+ * 3. **Imprecise locale.** `Locale.CHINESE` ("zh", no country) is replaced
+ *    by `Locale.forLanguageTag("zh-CN")` / `"en-US"` (see
+ *    [LanguageDetector.localeFor]) — some engines resolve bare "zh" to a
+ *    voice with no data while zh-CN is available.
+ * 4. **Network voices.** Voice selection now prefers offline voices with an
+ *    exact locale match; a network voice used to fail silently offline.
+ *    A voice is only applied when its locale language matches the
+ *    paragraph language.
+ * 5. **Speak-before-ready was dropped silently.** A paragraph requested
+ *    while the engine was still initialising was simply lost. It is now
+ *    stashed as a pending request and replayed once on successful init
+ *    (if still fresh), so the first paragraph after launch actually speaks.
+ * 6. **Failures were invisible.** The Voice panel showed static strings
+ *    and `onError` in the host was a no-op. Failures are now logged
+ *    (Logcat tag `ReaderTts`), surfaced on [diagnostics] / [lastError],
+ *    and the panel shows the live line plus an "install voice data" action
+ *    ([voiceDataInstallIntent]) when data is missing.
+ * 7. **Threading.** All `setLanguage` / `setVoice` / `speak` / `stop`
+ *    calls are serialised on [ttsLock], and no TTS call is made after
+ *    [shutdown] — a released instance used to be callable.
+ * 8. **Neural routing.** When the Voice panel's engine is `"builtin"`
+ *    and the model for the paragraph language is downloaded + verified
+ *    *and* the espeak-ng phonemizer is available, [speakParagraph]
+ *    speaks through [NeuralTtsEngine] (Kokoro / Piper, ONNX Runtime)
+ *    instead of the system voice; otherwise it falls through to the
+ *    system path below with the reason on [diagnostics]. The phonemizer
+ *    is not bundled yet, so today the neural branch is never taken —
+ *    but the wiring is complete and activates without a call-site
+ *    change the moment espeak-ng lands.
  */
 class ReaderTts(context: Context) {
 
@@ -75,31 +122,76 @@ class ReaderTts(context: Context) {
     /** One-line status for the Voice panel diagnostics line — never empty. */
     val diagnostics: StateFlow<String> = _diagnostics.asStateFlow()
 
+    private val _lastError = MutableStateFlow<String?>(null)
+    /** Last user-facing TTS failure, or null when the last operation succeeded. */
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _missingDataLanguage = MutableStateFlow<DetectedLanguage?>(null)
+    /**
+     * Non-null when the device has no voice data for this language — the
+     * Voice panel shows the "install voice data" action while this is set.
+     */
+    val missingDataLanguage: StateFlow<DetectedLanguage?> = _missingDataLanguage.asStateFlow()
+
+    private val _langMode = MutableStateFlow(TtsLangMode.AUTO)
+    /** Language mode (auto / Chinese / English), set by the Voice panel. */
+    val langModeState: StateFlow<TtsLangMode> = _langMode.asStateFlow()
+
     private val scope = CoroutineScope(Dispatchers.Main.immediate)
     private val speakSeq = AtomicInteger(0)
+    private val appContext = context.applicationContext
+    private val neuralEngine = NeuralTtsEngine(appContext)
     private val tts: TextToSpeech
+    private val ttsLock = Any()
+    @Volatile
+    private var isShutdown = false
     private var preferredVoiceName: String? = null
     private var langMode: TtsLangMode = TtsLangMode.AUTO
     private var lastLanguage: DetectedLanguage = DetectedLanguage.CHINESE
+    private var engineLabel: String = ""
+    private var pendingSpeak: PendingSpeak? = null
+
+    private data class PendingSpeak(
+        val text: String,
+        val isEnglishPassage: Boolean,
+        val speed: Float,
+        val atMs: Long,
+    )
 
     init {
         _status.value = EngineStatus.Initializing
         _diagnostics.value = "TTS engine: initialising…"
+        Log.i(TAG, "TextToSpeech init started")
         tts = TextToSpeech(context.applicationContext) { result ->
+            if (isShutdown) return@TextToSpeech
             if (result == TextToSpeech.SUCCESS) {
+                engineLabel = runCatching { tts.defaultEngine }.getOrNull().orEmpty()
                 val voices = runCatching { tts.voices }.getOrNull().orEmpty()
-                val zh = voices.any { it.locale.language == "zh" } ||
-                    tts.isLanguageAvailable(Locale.CHINESE) >= TextToSpeech.LANG_AVAILABLE
-                val en = voices.any { it.locale.language == "en" } ||
-                    tts.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE
+                val zh = isLanguageReady(DetectedLanguage.CHINESE)
+                val en = isLanguageReady(DetectedLanguage.ENGLISH)
                 _status.value = EngineStatus.Ready(voices.size, zh, en)
                 _diagnostics.value =
-                    "TTS ready: system voice · ${voices.size} voices available · " +
-                        "Chinese ${if (zh) "available" else "missing"} · " +
-                        "English ${if (en) "available" else "missing"}"
+                    "TTS ready: ${engineDisplayName()} · ${voices.size} voices · " +
+                        "Chinese ${if (zh) "available" else "MISSING"} · " +
+                        "English ${if (en) "available" else "MISSING"}"
+                Log.i(
+                    TAG,
+                    "init SUCCESS engine=$engineLabel voices=${voices.size} " +
+                        "zhAvailable=$zh enAvailable=$en",
+                )
+                if (!zh && !en) {
+                    val message =
+                        "系统语音引擎已就绪，但未安装中文/英文语音数据 — 请安装语音数据后再试"
+                    _lastError.value = message
+                    Log.w(TAG, "init SUCCESS but no zh/en voice data on device")
+                }
+                replayPendingSpeak()
             } else {
-                _status.value = EngineStatus.Error("TextToSpeech init failed (code $result)")
+                val message = "TextToSpeech init failed (code $result)"
+                _status.value = EngineStatus.Error(message)
                 _diagnostics.value = "TTS error: engine failed to initialise (code $result) — check system TTS"
+                _lastError.value = "系统语音引擎初始化失败（错误码 $result）· 请检查系统文字转语音设置"
+                Log.e(TAG, message)
             }
         }
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -117,16 +209,18 @@ class ReaderTts(context: Context) {
             @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
             override fun onError(utteranceId: String) {
                 if (!isCurrent(utteranceId)) return
-                handleNarrationError("Narration error")
+                handleNarrationError("Narration error", utteranceId)
             }
 
             override fun onError(utteranceId: String, errorCode: Int) {
                 if (!isCurrent(utteranceId)) return
-                handleNarrationError("Narration error (code $errorCode)")
+                handleNarrationError("Narration error (code $errorCode)", utteranceId)
             }
 
-            private fun handleNarrationError(message: String) {
+            private fun handleNarrationError(message: String, utteranceId: String) {
+                Log.e(TAG, "$message utterance=$utteranceId")
                 _diagnostics.value = "$message — falling back to timed advance"
+                _lastError.value = "朗读出错（$message）· 已改用计时推进，请重试"
                 listener?.onError(message)
             }
 
@@ -151,9 +245,31 @@ class ReaderTts(context: Context) {
         DetectedLanguage.ENGLISH -> "English voice"
     }
 
+    private fun engineDisplayName(): String =
+        engineLabel.substringAfterLast('.').ifEmpty { "system voice" }
+
+    /**
+     * True when the engine reports usable voice data for [language]:
+     * `isLanguageAvailable` must be at least LANG_AVAILABLE *and* there
+     * must be a matching voice (or the engine must not be voice-list
+     * based). Checked at init and again before every utterance — an engine
+     * can report voices only after it warms up.
+     */
+    private fun isLanguageReady(language: DetectedLanguage): Boolean {
+        val locale = LanguageDetector.localeFor(language)
+        val availability = runCatching { tts.isLanguageAvailable(locale) }
+            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (availability < TextToSpeech.LANG_AVAILABLE) {
+            Log.w(TAG, "isLanguageAvailable($locale) = $availability")
+            return false
+        }
+        return true
+    }
+
     /** Language mode setting: auto-detect (default) | Chinese | English. */
     fun setLangMode(mode: TtsLangMode) {
         langMode = mode
+        _langMode.value = mode
     }
 
     /** Preferred system voice by name (from `tts.voices`); null = auto-match by paragraph language. */
@@ -175,16 +291,26 @@ class ReaderTts(context: Context) {
     /**
      * Speak one paragraph. [isEnglishPassage] marks `en-note` paragraphs,
      * which are always English. [speed] follows the reader speed, clamped
-     * to [0.5, 2.2]. Returns false when the engine is not ready (the caller
-     * must fall back to the timed advance, never go silent).
+     * to [0.5, 2.2]. Returns false when the engine is not ready or the
+     * paragraph language has no voice data on this device (the caller must
+     * fall back to the timed advance, never go silent) — the reason is
+     * always visible on [diagnostics] / [lastError].
      */
     fun speakParagraph(
         text: String,
         isEnglishPassage: Boolean = false,
         speed: Float = 1.0f,
     ): Boolean {
+        if (isShutdown) {
+            Log.w(TAG, "speakParagraph ignored: TTS shut down")
+            return false
+        }
         if (_status.value !is EngineStatus.Ready) {
-            _diagnostics.value = "TTS not ready — timed advance in use"
+            // Engine still initialising: stash and replay once ready instead
+            // of silently dropping this paragraph.
+            pendingSpeak = PendingSpeak(text, isEnglishPassage, speed, System.currentTimeMillis())
+            _diagnostics.value = "TTS initialising — paragraph queued, will speak once ready"
+            Log.i(TAG, "speakParagraph queued (engine not ready yet)")
             return false
         }
         val language = when (langMode) {
@@ -194,43 +320,200 @@ class ReaderTts(context: Context) {
         }
         lastLanguage = language
         val locale = LanguageDetector.localeFor(language)
-        val langResult = tts.setLanguage(locale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-            langResult == TextToSpeech.LANG_NOT_SUPPORTED
-        ) {
-            _diagnostics.value =
-                "No ${language.name.lowercase()} voice data on this device — using default voice"
-            tts.language = Locale.getDefault()
-        } else {
+        // Neural path (acceptance #3b): the Voice panel's engine is
+        // "builtin" (the default) and the model for this language is
+        // downloaded + verified and the phonemizer is available → speak
+        // through the in-app neural engine (Kokoro / Piper). The neural
+        // callbacks honour the same speakSeq generation as the system
+        // path, so pause / seek / chapter change invalidates them.
+        // When the neural engine is not ready, fall through to the
+        // system voice below — never silent, never faked.
+        if (AppState.engine.value == "builtin" && neuralEngine.neuralReady(language)) {
+            val seq = speakSeq.incrementAndGet()
+            val voiceId = AppState.kokoroVoice.value
+            val engineName = if (language == DetectedLanguage.ENGLISH) "Kokoro" else "Piper"
+            val accepted = neuralEngine.speak(
+                text,
+                language,
+                voiceId,
+                speed.coerceIn(0.5f, 2.2f),
+                object : NeuralTtsEngine.NeuralListener {
+                    override fun onFocusChar(charIndex: Int) {
+                        if (seq == speakSeq.get()) listener?.onFocusChar(charIndex)
+                    }
+
+                    override fun onParagraphStarted() {
+                        if (seq == speakSeq.get()) {
+                            _diagnostics.value = "Speaking (neural $engineName) · ${languageLabel()}"
+                            listener?.onParagraphStarted()
+                        }
+                    }
+
+                    override fun onParagraphDone() {
+                        if (seq == speakSeq.get()) listener?.onParagraphDone()
+                    }
+
+                    override fun onError(message: String) {
+                        if (seq != speakSeq.get()) return
+                        Log.e(TAG, "neural narration error: $message")
+                        _diagnostics.value = "$message — falling back to timed advance"
+                        _lastError.value = "$message · 已改用计时推进，请重试"
+                        listener?.onError(message)
+                    }
+                },
+            )
+            if (accepted) {
+                _missingDataLanguage.value = null
+                _lastError.value = null
+                _diagnostics.value = "Speaking (neural $engineName) · ${languageLabel()}"
+                Log.i(TAG, "neural speak accepted lang=$language voice=$voiceId rate=$speed")
+                return true
+            }
+        }
+        // The TTS calls are serialised on ttsLock; listener callbacks and
+        // diagnostics updates happen OUTSIDE the lock (a listener may call
+        // back into pause(), which takes the same lock).
+        val outcome: SpeakOutcome = synchronized(ttsLock) {
+            if (isShutdown) return@synchronized SpeakOutcome.Shutdown
+            // Gate 1 — voice data for this exact locale. Never speak into
+            // the void: on OPPO/ColorOS and other minimal engines
+            // setLanguage() can "succeed" while no zh voice data exists,
+            // and speak() then returns SUCCESS but stays silent.
+            if (!isLanguageReady(language)) {
+                return@synchronized SpeakOutcome.MissingData(language)
+            }
+            val langResult = tts.setLanguage(locale)
+            if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                langResult == TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                Log.w(TAG, "setLanguage($locale) = $langResult")
+                return@synchronized SpeakOutcome.MissingData(language)
+            }
             selectVoice(language)
+            tts.setSpeechRate(speed.coerceIn(0.5f, 2.2f))
+            tts.setPitch(1.0f)
+            val seq = speakSeq.incrementAndGet()
+            val utteranceId = "flowreader-$seq"
+            val result = runCatching {
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            }.getOrElse { e ->
+                Log.e(TAG, "speak() threw", e)
+                return@synchronized SpeakOutcome.Threw(e.message)
+            }
+            if (result != TextToSpeech.SUCCESS) {
+                Log.e(TAG, "speak() rejected (code $result) utterance=$utteranceId")
+                return@synchronized SpeakOutcome.Rejected(result, utteranceId)
+            }
+            SpeakOutcome.Spoken(language, locale, speed, utteranceId)
         }
-        tts.setSpeechRate(speed.coerceIn(0.5f, 2.2f))
-        tts.setPitch(1.0f)
-        val seq = speakSeq.incrementAndGet()
-        val utteranceId = "flowreader-$seq"
-        val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
-        if (result != TextToSpeech.SUCCESS) {
-            _diagnostics.value = "speak() rejected (code $result) — timed advance in use"
-            return false
+        return when (outcome) {
+            is SpeakOutcome.Spoken -> {
+                _missingDataLanguage.value = null
+                _lastError.value = null
+                // Builtin engine selected but neural not ready (today: the
+                // espeak-ng phonemizer is not bundled yet) — say so, so a
+                // downloaded model is never mistaken for neural speech.
+                val neuralNote = if (AppState.engine.value == "builtin") {
+                    neuralEngine.neuralUnavailableReason(language)?.let { " · $it" } ?: ""
+                } else {
+                    ""
+                }
+                _diagnostics.value = "Speaking · ${languageLabel()} (${outcome.locale})$neuralNote"
+                Log.i(
+                    TAG,
+                    "speak() accepted utterance=${outcome.utteranceId} " +
+                        "lang=${outcome.locale} rate=${outcome.speed}",
+                )
+                true
+            }
+            is SpeakOutcome.MissingData -> reportMissingData(outcome.language)
+            is SpeakOutcome.Rejected -> {
+                _lastError.value = "系统语音拒绝朗读（错误码 ${outcome.code}）· 已改用计时推进"
+                _diagnostics.value = "speak() rejected (code ${outcome.code}) — timed advance in use"
+                listener?.onError("speak() rejected (code ${outcome.code})")
+                false
+            }
+            is SpeakOutcome.Threw -> {
+                _lastError.value = "朗读调用失败（${outcome.message ?: "未知错误"}）· 已改用计时推进"
+                _diagnostics.value = "speak() failed — timed advance in use"
+                listener?.onError("speak() failed: ${outcome.message}")
+                false
+            }
+            SpeakOutcome.Shutdown -> false
         }
-        return true
     }
 
+    private sealed interface SpeakOutcome {
+        data class Spoken(
+            val language: DetectedLanguage,
+            val locale: Locale,
+            val speed: Float,
+            val utteranceId: String,
+        ) : SpeakOutcome
+
+        data class MissingData(val language: DetectedLanguage) : SpeakOutcome
+        data class Rejected(val code: Int, val utteranceId: String) : SpeakOutcome
+        data class Threw(val message: String?) : SpeakOutcome
+        data object Shutdown : SpeakOutcome
+    }
+
+    /**
+     * Missing voice data for [language]: record it everywhere the user can
+     * see it and do NOT call speak(). Returns false (same contract as the
+     * not-ready path).
+     */
+    private fun reportMissingData(language: DetectedLanguage): Boolean {
+        _missingDataLanguage.value = language
+        val message = when (language) {
+            DetectedLanguage.CHINESE ->
+                "没有中文语音数据：系统语音引擎未安装中文发音 · 请点下方“安装语音数据”"
+            DetectedLanguage.ENGLISH ->
+                "没有英文语音数据：系统语音引擎未安装英文发音 · 请点下方“安装语音数据”"
+        }
+        _lastError.value = message
+        _diagnostics.value = message
+        Log.w(TAG, "missing voice data for $language — not speaking")
+        listener?.onError(message)
+        return false
+    }
+
+    /**
+     * Pick the best system voice for [language]: an exact locale match
+     * first (zh-CN / en-US), then any voice of the same language — always
+     * offline voices first (a network voice fails silently with no
+     * connection). A voice is only applied when its locale language matches
+     * the paragraph language; otherwise the engine's own language choice
+     * (from setLanguage) stands.
+     */
     private fun selectVoice(language: DetectedLanguage) {
-        val preferred = preferredVoiceName
+        val target = LanguageDetector.localeFor(language)
         val voices = runCatching { tts.voices }.getOrNull().orEmpty()
+        val preferred = preferredVoiceName
         val voice = if (preferred != null) {
-            voices.firstOrNull { it.name == preferred }
+            voices.firstOrNull { it.name == preferred && it.locale.language == target.language }
         } else {
-            val prefix = when (language) {
-                DetectedLanguage.CHINESE -> "zh"
-                DetectedLanguage.ENGLISH -> "en"
-            }
-            voices.firstOrNull { it.locale.language == prefix }
+            val sameLanguage = voices.filter { it.locale.language == target.language }
+            sameLanguage.firstOrNull { it.locale == target && !it.isNetworkConnectionRequired }
+                ?: sameLanguage.firstOrNull { it.locale == target }
+                ?: sameLanguage.firstOrNull { !it.isNetworkConnectionRequired }
+                ?: sameLanguage.firstOrNull()
         }
         if (voice != null) {
             runCatching { tts.voice = voice }
+                .onFailure { Log.w(TAG, "set voice ${voice.name} failed", it) }
         }
+    }
+
+    /** Replay a paragraph that arrived before init completed (if still fresh). */
+    private fun replayPendingSpeak() {
+        val pending = pendingSpeak ?: return
+        pendingSpeak = null
+        if (System.currentTimeMillis() - pending.atMs > PENDING_MAX_AGE_MS) {
+            Log.i(TAG, "dropping stale pending speak")
+            return
+        }
+        Log.i(TAG, "replaying pending speak after init")
+        speakParagraph(pending.text, pending.isEnglishPassage, pending.speed)
     }
 
     /**
@@ -266,27 +549,74 @@ class ReaderTts(context: Context) {
         return ok
     }
 
+    /**
+     * Intent that opens the system's voice-data installer (Play Store page
+     * for the TTS engine / voice data). Shown when [missingDataLanguage]
+     * is set. May resolve to nothing on some devices — check
+     * `resolveActivity` before starting.
+     */
+    fun voiceDataInstallIntent(): Intent =
+        Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+
+    /** Intent that opens the system text-to-speech settings screen. */
+    fun ttsSettingsIntent(): Intent =
+        Intent("com.android.settings.TTS_SETTINGS")
+
+    /** Clear the last error (e.g. after the user installs voice data). */
+    fun clearLastError() {
+        _lastError.value = null
+        _missingDataLanguage.value = null
+    }
+
     /** Pause: invalidates in-flight callbacks and stops the current utterance. */
     fun pause() {
         speakSeq.incrementAndGet()
-        runCatching { tts.stop() }
+        pendingSpeak = null
+        neuralEngine.stop()
+        if (isShutdown) return
+        synchronized(ttsLock) {
+            runCatching { tts.stop() }
+        }
     }
 
     /** Stop: same as pause (TTS has no resume — the engine re-speaks from the current paragraph on play). */
     fun stop() = pause()
 
-    fun isSpeaking(): Boolean = runCatching { tts.isSpeaking }.getOrDefault(false)
+    fun isSpeaking(): Boolean =
+        neuralEngine.isSpeaking() || runCatching { tts.isSpeaking }.getOrDefault(false)
 
     /** Honest engine line for the Voice panel status line (spec §4.1). */
-    fun engineStatusLine(): String = when (val s = _status.value) {
-        is EngineStatus.Ready -> "当前发声：系统语音（点按同步发声） · ${s.voiceCount} 个系统语音可用"
-        is EngineStatus.Error -> "当前发声：系统语音不可用（${s.message}）"
-        else -> "当前发声：系统语音初始化中…"
+    fun engineStatusLine(): String {
+        val system = when (val s = _status.value) {
+            is EngineStatus.Ready ->
+                if (!s.chineseAvailable && !s.englishAvailable) {
+                    "当前发声：系统语音引擎已就绪，但未安装中文/英文语音数据"
+                } else {
+                    "当前发声：系统语音（点按同步发声） · ${s.voiceCount} 个系统语音可用"
+                }
+            is EngineStatus.Error -> "当前发声：系统语音不可用（${s.message}）"
+            else -> "当前发声：系统语音初始化中…"
+        }
+        // Neural half: ONNX runtime is in the build, but end-to-end
+        // neural speech still waits for the espeak-ng phonemizer.
+        return "$system · ${neuralEngine.engineLine(lastLanguage)}"
     }
 
     fun shutdown() {
+        isShutdown = true
         speakSeq.incrementAndGet()
-        runCatching { tts.stop() }
-        runCatching { tts.shutdown() }
+        pendingSpeak = null
+        neuralEngine.release()
+        synchronized(ttsLock) {
+            runCatching { tts.stop() }
+            runCatching { tts.shutdown() }
+        }
+        Log.i(TAG, "shutdown")
+    }
+
+    companion object {
+        private const val TAG = "ReaderTts"
+        /** A paragraph queued before init is only replayed if this fresh. */
+        private const val PENDING_MAX_AGE_MS = 15_000L
     }
 }

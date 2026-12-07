@@ -30,10 +30,16 @@ object SampleBookSeeder {
         } catch (_: Exception) {
             return false
         }
-        db.bookDao().insertBook(parsed.book)
-        db.chapterDao().insertChapters(parsed.chapters)
-        if (parsed.nodes.isNotEmpty()) db.nodeDao().insertNodes(parsed.nodes)
-        return true
+        // An insert failure (e.g. a closed/corrupt DB) must report "not
+        // seeded", not throw into the launch path.
+        return try {
+            db.bookDao().insertBook(parsed.book)
+            db.chapterDao().insertChapters(parsed.chapters)
+            if (parsed.nodes.isNotEmpty()) db.nodeDao().insertNodes(parsed.nodes)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private data class Parsed(
@@ -60,82 +66,61 @@ object SampleBookSeeder {
         val chapters = ArrayList<ChapterEntity>()
         val nodes = ArrayList<ReviewNodeEntity>()
         for (c in 0 until chaptersJson.length()) {
-            val ch = chaptersJson.getJSONObject(c)
-            val number = ch.optInt("number", c + 1)
-            val chapterId = "sample-ch$number"
-            val blocks = ArrayList<StoredBlock>()
-            val parasJson = ch.optJSONArray("paragraphs")
-            if (parasJson != null) {
-                for (p in 0 until parasJson.length()) {
-                    val para = parasJson.getJSONObject(p)
-                    val index = para.optInt("index", p + 1)
-                    if (para.optString("kind") == "chart") {
-                        val table = para.optJSONObject("table")
-                        val headers = ArrayList<String>()
-                        val rows = ArrayList<List<String>>()
-                        if (table != null) {
-                            val h = table.optJSONArray("headers")
-                            if (h != null) for (i in 0 until h.length()) headers += h.optString(i)
-                            val r = table.optJSONArray("rows")
-                            if (r != null) {
-                                for (i in 0 until r.length()) {
-                                    val rowJson = r.optJSONArray(i)
-                                    val row = ArrayList<String>()
-                                    if (rowJson != null) {
-                                        for (j in 0 until rowJson.length()) row += rowJson.optString(j)
-                                    }
-                                    rows += row
-                                }
-                            }
-                        }
-                        blocks += StoredBlock.chart(
-                            id = "sample-ch$number-chart$index",
-                            headers = headers,
-                            rows = rows,
-                            caption = para.optString("caption", ""),
-                            nodeName = para.optString("node").ifEmpty { null },
-                        )
-                    } else {
-                        val keyPhrases = ArrayList<String>()
-                        val kp = para.optJSONArray("keyPhrases")
-                        if (kp != null) for (i in 0 until kp.length()) keyPhrases += kp.optString(i)
-                        blocks += StoredBlock.paragraph(
-                            id = "sample-ch$number-p$index",
-                            text = para.optString("text", ""),
-                            keyPhrases = keyPhrases,
-                            enNote = para.optString("enNote").ifEmpty { null },
-                            nodeName = para.optString("node").ifEmpty { null },
-                        )
-                    }
-                }
+            // One malformed chapter must not lose the whole sample book.
+            runCatching { parseChapter(chaptersJson.getJSONObject(c), c, chapters, nodes) }
+        }
+        return Parsed(book, chapters, nodes)
+    }
+
+    private fun parseChapter(
+        ch: JSONObject,
+        position: Int,
+        chapters: MutableList<ChapterEntity>,
+        nodes: MutableList<ReviewNodeEntity>,
+    ) {
+        val number = ch.optInt("number", position + 1).coerceAtLeast(1)
+        val chapterId = "sample-ch$number"
+        val blocks = ArrayList<StoredBlock>()
+        val parasJson = ch.optJSONArray("paragraphs")
+        if (parasJson != null) {
+            for (p in 0 until parasJson.length()) {
+                // One malformed paragraph must not lose its chapter.
+                runCatching { parseParagraph(parasJson.getJSONObject(p), p, number, blocks) }
             }
-            chapters += ChapterEntity(
-                id = chapterId,
-                bookId = "sample",
-                index = number - 1,
-                titleZh = ch.optString("titleZh"),
-                titleEn = ch.optString("titleEn", ch.optString("titleZh")),
-                shortZh = ch.optString("titleZh"),
-                shortEn = ch.optString("titleEn", ch.optString("titleZh")),
-                paragraphsClaimed = ch.optInt("paragraphsClaimed", 0).takeIf { it > 0 },
-                blocksJson = blocksToJson(blocks),
-                // Dedicated end-card copy from the asset (ch. 2–3); null when
-                // the chapter has no endCard object — the UI then falls back
-                // to the generic headings / derived next line.
-                endCardHeadingZh = ch.optJSONObject("endCard")?.optString("headingZh")?.ifEmpty { null },
-                endCardHeadingEn = ch.optJSONObject("endCard")?.optString("headingEn")?.ifEmpty { null },
-                endCardNextLineZh = ch.optJSONObject("endCard")?.optString("nextLineZh")?.ifEmpty { null },
-                endCardNextLineEn = ch.optJSONObject("endCard")?.optString("nextLineEn")?.ifEmpty { null },
-            )
-            val nodesJson = ch.optJSONArray("reviewNodes")
-            if (nodesJson != null) {
-                for (n in 0 until nodesJson.length()) {
+        }
+        chapters += ChapterEntity(
+            id = chapterId,
+            bookId = "sample",
+            index = number - 1,
+            titleZh = ch.optString("titleZh"),
+            titleEn = ch.optString("titleEn", ch.optString("titleZh")),
+            // Short forms match the asset loader (data/model/SampleBook.kt:
+            // "第X章" / "Ch. N") — the seeder used to copy the full title
+            // here, which made short == title and fed the duplicated
+            // end-card next line (see BookRepository.nextLineZh).
+            shortZh = "第${cnNum(number)}章",
+            shortEn = "Ch. $number",
+            paragraphsClaimed = ch.optInt("paragraphsClaimed", 0).takeIf { it > 0 },
+            blocksJson = blocksToJson(blocks),
+            // Dedicated end-card copy from the asset (ch. 2–3); null when
+            // the chapter has no endCard object — the UI then falls back
+            // to the generic headings / derived next line.
+            endCardHeadingZh = ch.optJSONObject("endCard")?.optString("headingZh")?.ifEmpty { null },
+            endCardHeadingEn = ch.optJSONObject("endCard")?.optString("headingEn")?.ifEmpty { null },
+            endCardNextLineZh = ch.optJSONObject("endCard")?.optString("nextLineZh")?.ifEmpty { null },
+            endCardNextLineEn = ch.optJSONObject("endCard")?.optString("nextLineEn")?.ifEmpty { null },
+        )
+        val nodesJson = ch.optJSONArray("reviewNodes")
+        if (nodesJson != null) {
+            for (n in 0 until nodesJson.length()) {
+                // One malformed node must not lose the chapter's other nodes.
+                runCatching {
                     val node = nodesJson.getJSONObject(n)
                     val nodeId = node.optString("id", "")
                     val name = node.optString("name", "")
                     val anchor = node.optString("anchor", "")
-                    if (nodeId.isEmpty() || name.isEmpty()) continue
-                    val blockId = resolveAnchor(number, anchor, blocks) ?: continue
+                    if (nodeId.isEmpty() || name.isEmpty()) return@runCatching
+                    val blockId = resolveAnchor(number, anchor, blocks) ?: return@runCatching
                     nodes += ReviewNodeEntity(
                         id = nodeId,
                         chapterId = chapterId,
@@ -148,7 +133,60 @@ object SampleBookSeeder {
                 }
             }
         }
-        return Parsed(book, chapters, nodes)
+    }
+
+    private fun parseParagraph(
+        para: JSONObject,
+        position: Int,
+        chapterNumber: Int,
+        blocks: MutableList<StoredBlock>,
+    ) {
+        val index = para.optInt("index", position + 1).coerceAtLeast(1)
+        if (para.optString("kind") == "chart") {
+            val table = para.optJSONObject("table")
+            val headers = ArrayList<String>()
+            val rows = ArrayList<List<String>>()
+            if (table != null) {
+                val h = table.optJSONArray("headers")
+                if (h != null) for (i in 0 until h.length()) headers += h.optString(i)
+                val r = table.optJSONArray("rows")
+                if (r != null) {
+                    for (i in 0 until r.length()) {
+                        val rowJson = r.optJSONArray(i)
+                        val row = ArrayList<String>()
+                        if (rowJson != null) {
+                            for (j in 0 until rowJson.length()) row += rowJson.optString(j)
+                        }
+                        rows += row
+                    }
+                }
+            }
+            blocks += StoredBlock.chart(
+                id = "sample-ch$chapterNumber-chart$index",
+                headers = headers,
+                rows = rows,
+                caption = para.optString("caption", ""),
+                nodeName = para.optString("node").ifEmpty { null },
+            )
+        } else {
+            val keyPhrases = ArrayList<String>()
+            val kp = para.optJSONArray("keyPhrases")
+            if (kp != null) for (i in 0 until kp.length()) keyPhrases += kp.optString(i)
+            blocks += StoredBlock.paragraph(
+                id = "sample-ch$chapterNumber-p$index",
+                text = para.optString("text", ""),
+                keyPhrases = keyPhrases,
+                enNote = para.optString("enNote").ifEmpty { null },
+                nodeName = para.optString("node").ifEmpty { null },
+            )
+        }
+    }
+
+    /** Same mapping as the asset loader (SampleBook.kt) for 1–10. */
+    private fun cnNum(n: Int): String = when (n) {
+        1 -> "一"; 2 -> "二"; 3 -> "三"; 4 -> "四"; 5 -> "五"
+        6 -> "六"; 7 -> "七"; 8 -> "八"; 9 -> "九"; 10 -> "十"
+        else -> n.toString()
     }
 
     private fun resolveAnchor(chapterNumber: Int, anchor: String, blocks: List<StoredBlock>): String? {

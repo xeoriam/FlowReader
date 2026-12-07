@@ -1,10 +1,9 @@
 package com.flowreader.app.ui.components
 
-import android.widget.Toast
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -13,15 +12,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 
 /**
- * Shared top bar for Home and Reader.
+ * Shared top bar for Home and Reader — back + title only (#2).
  *
- * Scaffold contract: the bar MUST exist and be tappable. Buttons are
- * currently no-op placeholders (a toast) — the implementing agent wires
- * them to the real fullscreen / settings / back behaviour.
+ * All reader controls live in the bottom dock (ReaderScreen.ReaderDock);
+ * this bar deliberately carries no action buttons. The old Fullscreen /
+ * Settings buttons were no-op placeholders that only showed a toast, so
+ * they are removed rather than moved.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -31,36 +32,20 @@ fun FlowReaderTopBar(
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val placeholderToast = { label: String ->
-        Toast.makeText(context, "$label (placeholder)", Toast.LENGTH_SHORT).show()
-    }
-
     CenterAlignedTopAppBar(
         title = { Text(title) },
         modifier = modifier,
         navigationIcon = {
             if (showBack) {
-                IconButton(onClick = { onBack?.invoke() }) {
+                IconButton(
+                    onClick = { onBack?.invoke() },
+                    modifier = Modifier.size(48.dp).clip(CircleShape),
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
                     )
                 }
-            }
-        },
-        actions = {
-            IconButton(onClick = { placeholderToast("Fullscreen") }) {
-                Icon(
-                    imageVector = Icons.Filled.Fullscreen,
-                    contentDescription = "Fullscreen",
-                )
-            }
-            IconButton(onClick = { placeholderToast("Settings") }) {
-                Icon(
-                    imageVector = Icons.Filled.Settings,
-                    contentDescription = "Settings",
-                )
             }
         },
         colors = TopAppBarDefaults.centerAlignedTopAppBarColors(

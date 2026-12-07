@@ -27,26 +27,38 @@ object NodeJson {
         val deleted: Boolean,
     )
 
-    /** Serialise nodes for export. */
+    /** Serialise nodes for export. A failure yields a valid empty document, never a crash in the caller. */
     fun export(nodes: List<ReviewNodeEntity>): String {
-        val arr = JSONArray()
-        for (n in nodes) {
-            arr.put(
+        return try {
+            val arr = JSONArray()
+            for (n in nodes) {
+                arr.put(
+                    JSONObject().apply {
+                        put("id", n.id)
+                        put("original", n.originalName)
+                        put("name", n.name)
+                        put("deleted", n.deleted)
+                    },
+                )
+            }
+            JSONObject().apply {
+                put("app", "FlowReader")
+                put("kind", "review-nodes")
+                put("version", 1)
+                put("exportedAt", Instant.now().toString())
+                put("nodes", arr)
+            }.toString()
+        } catch (_: Exception) {
+            runCatching {
                 JSONObject().apply {
-                    put("id", n.id)
-                    put("original", n.originalName)
-                    put("name", n.name)
-                    put("deleted", n.deleted)
-                },
-            )
+                    put("app", "FlowReader")
+                    put("kind", "review-nodes")
+                    put("version", 1)
+                    put("exportedAt", Instant.now().toString())
+                    put("nodes", JSONArray())
+                }.toString()
+            }.getOrDefault("{\"app\":\"FlowReader\",\"kind\":\"review-nodes\",\"version\":1,\"nodes\":[]}")
         }
-        return JSONObject().apply {
-            put("app", "FlowReader")
-            put("kind", "review-nodes")
-            put("version", 1)
-            put("exportedAt", Instant.now().toString())
-            put("nodes", arr)
-        }.toString()
     }
 
     /**

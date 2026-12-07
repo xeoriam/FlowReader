@@ -3,7 +3,13 @@ package com.flowreader.app.ui.home
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,11 +54,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -62,7 +77,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.flowreader.app.CrashContext
 import com.flowreader.app.FlowReaderApp
+import com.flowreader.app.R
 import com.flowreader.app.audio.SplashAudio
 import com.flowreader.app.data.import.BookImporter
 import com.flowreader.app.data.model.Chapter
@@ -75,8 +92,10 @@ import com.flowreader.app.ui.theme.InkText
 import com.flowreader.app.ui.theme.LineColor
 import com.flowreader.app.ui.theme.NightHero
 import com.flowreader.app.ui.theme.OrangeAccent
+import com.flowreader.app.ui.theme.PureWhite
 import com.flowreader.app.ui.theme.SoftBackground
 import com.flowreader.app.ui.theme.Surface2
+import com.flowreader.app.ui.components.uiClick
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -106,6 +125,13 @@ fun HomeScreen(
     val colors = MaterialTheme.colorScheme
     var showSplash by remember { mutableStateOf(false) }
 
+    // Crash context (gap 2): entering Home means the user is not reading —
+    // a crash here must log screen=home, not a stale reader chapter.
+    LaunchedEffect(Unit) {
+        CrashContext.screen = "home"
+        CrashContext.clearReading()
+    }
+
     // ---- Import entry point (item 1): pick a TXT/MD/DOCX, parse it into a
     // Book via BookImporter, toast the result, then open the Reader at the
     // imported book's first chapter (number 1).
@@ -115,6 +141,9 @@ fun HomeScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        // Confirm the pick registered at once — a big DOCX can take seconds
+        // to parse, and before this the screen gave no feedback at all.
+        AppState.toast("toast.import.start")
         importScope.launch {
             val importer = (context.applicationContext as FlowReaderApp).container.bookImporter
             try {
@@ -270,7 +299,7 @@ fun HomeScreen(
                             .height(46.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(OrangeAccent)
-                            .clickable {
+                            .uiClick {
                                 val target = lastPosition(book?.chapters, history)
                                 onOpenReader(target.first, target.second, OpenPanel.NONE, false, true)
                             },
@@ -295,7 +324,7 @@ fun HomeScreen(
                     .clip(RoundedCornerShape(14.dp))
                     .background(colors.surface)
                     .border(1.dp, LineColor, RoundedCornerShape(14.dp))
-                    .clickable { showSplash = true },
+                    .uiClick { showSplash = true },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
@@ -389,14 +418,14 @@ fun HomeScreen(
                 .border(1.dp, LineColor)
                 .padding(vertical = 6.dp),
         ) {
-            TabItem(icon = Icons.Filled.Home, label = I18n.t("tab.home", lang), active = true, onClick = {})
+            TabItem(icon = Icons.Filled.Home, label = I18n.t("tab.home", lang), active = true, playSound = false, onClick = {})
             TabItem(icon = Icons.Filled.Book, label = I18n.t("tab.read", lang), active = false, onClick = {
                 val target = lastPosition(book?.chapters, history)
                 onOpenReader(target.first, target.second, OpenPanel.NONE, false, false)
             })
             TabItem(icon = Icons.Filled.AddCircleOutline, label = I18n.t("tab.import", lang), active = false, onClick = launchImport)
             // 我的: no handler at all in the preview (A1) — deliberately a no-op.
-            TabItem(icon = Icons.Filled.Person, label = I18n.t("tab.me", lang), active = false, onClick = {})
+            TabItem(icon = Icons.Filled.Person, label = I18n.t("tab.me", lang), active = false, playSound = false, onClick = {})
         }
       }
       if (showSplash) {
@@ -461,7 +490,7 @@ private fun MiniCard(icon: ImageVector, title: String, sub: String, modifier: Mo
             .height(104.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(Surface2)
-            .clickable { onClick() }
+            .uiClick { onClick() }
             .padding(18.dp),
     ) {
         Box(
@@ -497,7 +526,7 @@ private fun ChapterRow(chapter: Chapter, lang: String, onClick: () -> Unit) {
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(1.dp, LineColor, RoundedCornerShape(18.dp))
-            .clickable { onClick() }
+            .uiClick { onClick() }
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -543,12 +572,15 @@ private fun cnNum(n: Int): String = when (n) {
 }
 
 @Composable
-private fun RowScope.TabItem(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+private fun RowScope.TabItem(icon: ImageVector, label: String, active: Boolean, playSound: Boolean = true, onClick: () -> Unit) {
+    // No-op tabs (already-active Home, 我的) stay silent: a click sound
+    // must never promise an action that does not happen.
+    val tap = if (playSound) Modifier.uiClick { onClick() } else Modifier.clickable { onClick() }
     Column(
         modifier = Modifier
             .weight(1f)
             .height(46.dp)
-            .clickable { onClick() },
+            .then(tap),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -558,11 +590,31 @@ private fun RowScope.TabItem(icon: ImageVector, label: String, active: Boolean, 
 }
 
 // ---------------------------------------------------------------------------
-// Splash replay overlay (§1.1, visual only — creak/meow audio is the
-// audio agent's SplashAudio wiring point).
-// Pixel-block wooden lattice window drawn with Canvas rects; auto-dismiss
-// after ~1.68 s; tap anywhere skips immediately.
+// Splash replay overlay (§1.1 / 验收 #1) — the preview's animated sequence,
+// not a static image. Pure-white Clean Light background. Timeline (ms):
+//   0     window + cat fade/scale in (win-in, 450 ms)
+//   160   sashes start swinging open (rotateY ±103°, 620 ms, ease .65,0,.3,1)
+//   170   real creak (SplashAudio — bundled window_creak.mp3)
+//   480   cat blinks (lids cover the eyes, ~140 ms)
+//   600   "FlowReader" wordmark fades in + orange rule grows to 56 dp
+//   850   "轻点任意处跳过" hint fades in
+//   950   real meow (SplashAudio — bundled kitten_meow.mp3)
+//   1320  whole overlay fades out (250 ms)
+//   1680  done (matches the preview's kill at 1680 ms)
+// Tap anywhere: both sounds immediately, still creak first, quick 160 ms fade.
+// The cat is the bundled pixel Siamese (R.drawable.splash_cat — cream body,
+// dark ears/face/paws, blue eyes), NOT a black silhouette.
 // ---------------------------------------------------------------------------
+
+private object SplashTimeline {
+    const val SASH_START_MS = 160L
+    const val BLINK_ON_MS = 480L
+    const val WORD_MS = 600L
+    const val BLINK_OFF_MS = 620L
+    const val HINT_MS = 850L
+    const val FADE_MS = 1320L
+    const val DONE_MS = 1680L
+}
 
 @Composable
 private fun SplashReplay(
@@ -571,56 +623,252 @@ private fun SplashReplay(
     scope: CoroutineScope,
     onDone: () -> Unit,
 ) {
-    // Item 4: the real creak-then-meow sequence (creak 170 ms, meow 950 ms)
-    // starts with the overlay. `scope` is the app-level mainScope so the
-    // sounds play to completion even after the overlay dismisses.
+    var finished by remember { mutableStateOf(false) }
+    var entered by remember { mutableStateOf(false) }
+    var sashOpen by remember { mutableStateOf(false) }
+    var blink by remember { mutableStateOf(false) }
+    var wordVisible by remember { mutableStateOf(false) }
+    var hintVisible by remember { mutableStateOf(false) }
+    var fading by remember { mutableStateOf(false) }
+    var skipped by remember { mutableStateOf(false) }
+
+    val density = LocalDensity.current
+    val sceneLiftPx = with(density) { 8.dp.toPx() }
+    val wordLiftPx = with(density) { 8.dp.toPx() }
+    val catLiftPx = with(density) { 1.5.dp.toPx() }
+
+    // Window in: fade + scale .94 → 1 + rise 8 dp, 450 ms.
+    val sceneAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(450, easing = FastOutSlowInEasing), label = "sceneAlpha",
+    )
+    val sceneScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.94f,
+        animationSpec = tween(450, easing = FastOutSlowInEasing), label = "sceneScale",
+    )
+    val sceneLift by animateFloatAsState(
+        targetValue = if (entered) 0f else sceneLiftPx,
+        animationSpec = tween(450, easing = FastOutSlowInEasing), label = "sceneLift",
+    )
+    // Sashes swing open: rotateY 0 → ±103°, 620 ms, preview easing.
+    val sashAngle by animateFloatAsState(
+        targetValue = if (sashOpen) 103f else 0f,
+        animationSpec = tween(620, easing = CubicBezierEasing(0.65f, 0f, 0.3f, 1f)),
+        label = "sashAngle",
+    )
+    // Cat breathes gently once the window is open.
+    val catScale by animateFloatAsState(
+        targetValue = if (sashOpen) 1.016f else 1f,
+        animationSpec = tween(360), label = "catScale",
+    )
+    val catLift by animateFloatAsState(
+        targetValue = if (sashOpen) -catLiftPx else 0f,
+        animationSpec = tween(360), label = "catLift",
+    )
+    // Blink: lids drop over the eyes in 70 ms.
+    val lidScaleY by animateFloatAsState(
+        targetValue = if (blink) 1f else 0f,
+        animationSpec = tween(70), label = "lidScaleY",
+    )
+    // Wordmark + rule + hint fade in.
+    val wordAlpha by animateFloatAsState(
+        targetValue = if (wordVisible) 1f else 0f,
+        animationSpec = tween(300), label = "wordAlpha",
+    )
+    val wordLift by animateFloatAsState(
+        targetValue = if (wordVisible) 0f else wordLiftPx,
+        animationSpec = tween(300), label = "wordLift",
+    )
+    val ruleWidth by animateDpAsState(
+        targetValue = if (wordVisible) 56.dp else 0.dp,
+        animationSpec = tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+        label = "ruleWidth",
+    )
+    val hintAlpha by animateFloatAsState(
+        targetValue = if (hintVisible) 1f else 0f,
+        animationSpec = tween(300), label = "hintAlpha",
+    )
+    // Fade out (250 ms normally, 160 ms on skip).
+    val overlayAlpha by animateFloatAsState(
+        targetValue = if (fading) 0f else 1f,
+        animationSpec = tween(if (skipped) 160 else 250), label = "overlayAlpha",
+    )
+
+    fun finishFast() {
+        if (finished) return
+        finished = true
+        skipped = true
+        fading = true
+        splashAudio.playImmediately(scope)
+        scope.launch {
+            delay(180)
+            onDone()
+        }
+    }
+
     LaunchedEffect(Unit) {
+        entered = true
         splashAudio.playSequence(scope)
-        delay(1680)
-        splashAudio.cancelSequence()
+        delay(SplashTimeline.SASH_START_MS)
+        if (finished) return@LaunchedEffect
+        sashOpen = true
+        delay(SplashTimeline.BLINK_ON_MS - SplashTimeline.SASH_START_MS)
+        if (finished) return@LaunchedEffect
+        blink = true
+        delay(SplashTimeline.WORD_MS - SplashTimeline.BLINK_ON_MS)
+        if (finished) return@LaunchedEffect
+        wordVisible = true
+        delay(SplashTimeline.BLINK_OFF_MS - SplashTimeline.WORD_MS)
+        if (finished) return@LaunchedEffect
+        blink = false
+        delay(SplashTimeline.HINT_MS - SplashTimeline.BLINK_OFF_MS)
+        if (finished) return@LaunchedEffect
+        hintVisible = true
+        delay(SplashTimeline.FADE_MS - SplashTimeline.HINT_MS)
+        if (finished) return@LaunchedEffect
+        fading = true
+        delay(SplashTimeline.DONE_MS - SplashTimeline.FADE_MS)
+        if (finished) return@LaunchedEffect
         onDone()
     }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFFBF2DC))
-            .clickable {
-                // Tap-to-skip: both sounds immediately, still creak first.
-                splashAudio.playImmediately(scope)
-                onDone()
-            },
+            .graphicsLayer { alpha = overlayAlpha }
+            .background(PureWhite)
+            .clickable { finishFast() },
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Canvas(modifier = Modifier.size(252.dp, 280.dp)) {
-                val w = size.width
-                val h = size.height
-                val px = w / 36f
-                // Sky
-                drawRect(Color(0xFFA5DFF7), Offset(0f, 0f), Size(w, h))
-                // Sun (pixel blocks, top-left)
-                drawRect(Color(0xFFFFC93C), Offset(px * 4, px * 4), Size(px * 5, px * 5))
-                // Clouds
-                drawRect(Color.White, Offset(px * 18, px * 6), Size(px * 10, px * 3))
-                drawRect(Color.White, Offset(px * 24, px * 10), Size(px * 8, px * 3))
-                // Hills
-                drawRect(Color(0xFF8CCB68), Offset(0f, h * 0.62f), Size(w, h * 0.38f))
-                drawRect(Color(0xFF66B44A), Offset(0f, h * 0.72f), Size(w, h * 0.28f))
-                drawRect(Color(0xFF4E9A3D), Offset(0f, h * 0.84f), Size(w, h * 0.16f))
-                // Pixel Siamese cat (dark silhouette blocks, bottom centre)
-                val cat = Color(0xFF3A3230)
-                drawRect(cat, Offset(px * 15, h - px * 9), Size(px * 6, px * 5))
-                drawRect(cat, Offset(px * 14, h - px * 12), Size(px * 2, px * 3))
-                drawRect(cat, Offset(px * 20, h - px * 12), Size(px * 2, px * 3))
-                drawRect(cat, Offset(px * 15, h - px * 4), Size(px * 6, px * 4))
-                // Frame
-                val frame = Color(0xFF6B4423)
-                drawRect(frame, Offset(0f, 0f), Size(w, px * 2))
-                drawRect(frame, Offset(0f, h - px * 2), Size(w, px * 2))
-                drawRect(frame, Offset(0f, 0f), Size(px * 2, h))
-                drawRect(frame, Offset(w - px * 2, 0f), Size(px * 2, h))
-                drawRect(Color(0xFF9C6B34), Offset(px * 2, 0f), Size(px, h))
-                drawRect(Color(0xFF9C6B34), Offset(w - px * 3, 0f), Size(px, h))
+            // Scene: window + sill, with the win-in transform.
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    alpha = sceneAlpha
+                    scaleX = sceneScale
+                    scaleY = sceneScale
+                    translationY = sceneLift
+                },
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Pixel-block wooden lattice window, 252 × 280 dp.
+                    Box(
+                        modifier = Modifier
+                            .size(252.dp, 280.dp)
+                            .shadow(
+                                elevation = 10.dp,
+                                shape = RoundedCornerShape(12.dp),
+                                ambientColor = Color(0xFF78501E).copy(alpha = 0.16f),
+                                spotColor = Color(0xFF78501E).copy(alpha = 0.16f),
+                            )
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFBFE3F2)),
+                    ) {
+                        // Pixel sky: sun, clouds, hills.
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val w = size.width
+                            val h = size.height
+                            val px = w / 36f
+                            drawRect(Color(0xFFFFC93C), Offset(px * 4, px * 4), Size(px * 5, px * 5))
+                            drawRect(Color.White, Offset(px * 18, px * 6), Size(px * 10, px * 3))
+                            drawRect(Color.White, Offset(px * 24, px * 10), Size(px * 8, px * 3))
+                            drawRect(Color(0xFF8CCB68), Offset(0f, h * 0.62f), Size(w, h * 0.38f))
+                            drawRect(Color(0xFF66B44A), Offset(0f, h * 0.72f), Size(w, h * 0.28f))
+                            drawRect(Color(0xFF4E9A3D), Offset(0f, h * 0.84f), Size(w, h * 0.16f))
+                        }
+                        // Two lattice sashes, hinged at the outer edges.
+                        SashPanel(
+                            left = true,
+                            angle = -sashAngle,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset(y = 10.dp)
+                                .size(126.dp, 260.dp),
+                        )
+                        SashPanel(
+                            left = false,
+                            angle = sashAngle,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset(x = 126.dp, y = 10.dp)
+                                .size(126.dp, 260.dp),
+                        )
+                        // Wooden frame, drawn over the sash edges.
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val outer = 1.dp.toPx()
+                            val ring = 2.dp.toPx()
+                            val frame = 10.dp.toPx()
+                            drawRoundRect(
+                                color = Color(0xFF8A6742),
+                                topLeft = Offset(outer, outer),
+                                size = Size(size.width - 2 * outer, size.height - 2 * outer),
+                                cornerRadius = CornerRadius(12.dp.toPx()),
+                                style = Stroke(ring),
+                            )
+                            drawRoundRect(
+                                color = Color(0xFFB98A5E),
+                                topLeft = Offset(ring + frame / 2, ring + frame / 2),
+                                size = Size(size.width - 2 * (ring + frame / 2), size.height - 2 * (ring + frame / 2)),
+                                cornerRadius = CornerRadius(10.dp.toPx()),
+                                style = Stroke(frame),
+                            )
+                        }
+                        // Pixel Siamese cat, sitting on the sill line.
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .offset(y = (-10).dp)
+                                .size(118.dp)
+                                .graphicsLayer {
+                                    scaleX = catScale
+                                    scaleY = catScale
+                                    translationY = catLift
+                                },
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.splash_cat),
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            // Blink lids (eye positions measured on the cat art,
+                            // same fractions as the preview): dark-brown lids
+                            // drop from the top of each eye.
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = 44.1.dp, y = 35.2.dp)
+                                    .size(10.9.dp, 7.6.dp)
+                                    .graphicsLayer {
+                                        scaleY = lidScaleY
+                                        transformOrigin = TransformOrigin(0.5f, 0f)
+                                    }
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(0xFF43301F)),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = 66.1.dp, y = 32.1.dp)
+                                    .size(9.3.dp, 7.7.dp)
+                                    .graphicsLayer {
+                                        scaleY = lidScaleY
+                                        transformOrigin = TransformOrigin(0.5f, 0f)
+                                    }
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(0xFF43301F)),
+                            )
+                        }
+                    }
+                    // Windowsill, slightly wider than the window.
+                    Canvas(
+                        modifier = Modifier
+                            .offset(y = (-2).dp)
+                            .width(278.dp)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                    ) {
+                        drawRect(Color(0xFFC08A48), Offset.Zero, Size(size.width, size.height / 2))
+                        drawRect(Color(0xFF9C6B34), Offset(0f, size.height / 2), Size(size.width, size.height / 2))
+                    }
+                }
             }
             Spacer(Modifier.height(20.dp))
             Text(
@@ -630,12 +878,90 @@ private fun SplashReplay(
                 },
                 fontSize = 21.sp, fontWeight = FontWeight.W900,
                 letterSpacing = 3.sp, color = InkText,
+                modifier = Modifier.graphicsLayer {
+                    alpha = wordAlpha
+                    translationY = wordLift
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            Box(
+                Modifier
+                    .width(ruleWidth)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(OrangeAccent),
             )
             Spacer(Modifier.height(10.dp))
             Text(
                 text = I18n.t("splash.hint", lang),
                 fontSize = 12.sp, color = Color(0xFF8A7A5C),
+                modifier = Modifier.graphicsLayer { alpha = hintAlpha },
             )
+        }
+    }
+}
+
+/**
+ * One lattice sash of the splash window: translucent glass with a diagonal
+ * shine, wooden lattice bars (two horizontals, one vertical at the inner
+ * edge). Rotates open around its outer edge via [angle] (rotateY degrees).
+ */
+@Composable
+private fun SashPanel(left: Boolean, angle: Float, modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
+    Box(
+        modifier = modifier.graphicsLayer {
+            rotationY = angle
+            transformOrigin = TransformOrigin(if (left) 0f else 1f, 0.5f)
+            cameraDistance = 12f * density.density
+        },
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val bar = 8.dp.toPx()
+            // Glass: white, brighter at the top.
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.22f),
+                        Color.White.copy(alpha = 0.06f),
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(0f, h),
+                ),
+            )
+            // Diagonal shine.
+            val shine = Path().apply {
+                moveTo(0f, 0f)
+                lineTo(w * 0.6f, 0f)
+                lineTo(w * 0.25f, h)
+                lineTo(0f, h)
+                close()
+            }
+            drawPath(
+                path = shine,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.34f),
+                        Color.White.copy(alpha = 0f),
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(w * 0.5f, h * 0.5f),
+                ),
+            )
+            // Lattice bars: two horizontals + one vertical at the inner edge.
+            val wood = Color(0xFFA9805B)
+            val highlight = Color.White.copy(alpha = 0.25f)
+            fun hBar(y: Float) {
+                drawRect(wood, Offset(0f, y), Size(w, bar))
+                drawRect(highlight, Offset(0f, y), Size(w, 2.dp.toPx()))
+            }
+            hBar(h * 0.32f)
+            hBar(h * 0.65f)
+            val vx = if (left) w - bar else 0f
+            drawRect(wood, Offset(vx, 0f), Size(bar, h))
+            drawRect(highlight, Offset(vx, 0f), Size(2.dp.toPx(), h))
         }
     }
 }

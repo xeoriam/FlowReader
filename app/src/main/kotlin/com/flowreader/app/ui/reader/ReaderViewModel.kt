@@ -1,5 +1,6 @@
 package com.flowreader.app.ui.reader
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.flowreader.app.data.model.Chapter
@@ -41,12 +42,19 @@ data class ReaderState(
 /**
  * Reader engine — ARCHITECTURE.md §3.
  *
- * - paraDuration = max(2200, chars×95)/speed; unitMs = max(28, paraDuration/units)
  * - Focus marker: strictly one English word / 1–2 Chinese chars at a time
  *   (Tokenizer longest-match rule). No TTS dependency for the visual
  *   follow-along; TTS audio is wired by the voice agent, which can collect
  *   [speakRequest] (one paragraph text per advance while ttsOn) and drive
  *   focus from onRangeStart via [syncFocusToChar].
+ * - SINGLE-CLOCK RULE (#4): the focus position has exactly one driver at a
+ *   time. While TTS is on and the engine is reporting word boundaries
+ *   (onRangeStart), the spoken position IS the focus position — the timer
+ *   stepper below may only catch up to the last unit the voice confirmed
+ *   and can never step past it; [syncFocusToChar] also pulls the marker
+ *   BACK if the stepper ever ran ahead. When TTS is off, or the engine
+ *   never emits boundaries, the timer stepper is the clock (the "never
+ *   silent" fallback). The two clocks are never both free-running.
  * - Tap a paragraph / single word jumps and restarts from there.
  * - Chapter auto-advance: 3 s cancellable countdown; end-of-book card on
  *   the last chapter.
@@ -73,6 +81,31 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
     private var sleepJob: Job? = null
     private var chapter: Chapter? = null
     private var speakSeq = 0
+
+    // --- Single-clock focus state (#4). Written from the TTS callback
+    // thread (syncFocusToChar) and read on the ViewModel coroutine thread,
+    // hence @Volatile. ---
+    /** Last focus unit the TTS engine confirmed speaking, for the current paragraph (-1 = none yet). */
+    @Volatile
+    private var ttsConfirmedUnit: Int = -1
+    /** True once any onRangeStart boundary arrived for the current paragraph. */
+    @Volatile
+    private var ttsHeardForPara: Boolean = false
+    /** Uptime (ms) of the last onRangeStart boundary — stalls are detected from this. */
+    @Volatile
+    private var lastTtsHeardAtMs: Long = 0L
+    /** Paragraph index the in-flight utterance was requested for; boundaries
+     * from any other paragraph (stale drain after a jump) are ignored. */
+    @Volatile
+    private var speakParaIndex: Int = -1
+
+    /** Reset the TTS-clock bookkeeping when the paragraph / playback restarts. */
+    private fun resetTtsClock() {
+        ttsConfirmedUnit = -1
+        ttsHeardForPara = false
+        lastTtsHeardAtMs = 0L
+        speakParaIndex = -1
+    }
 
     init {
         viewModelScope.launch {
@@ -118,6 +151,7 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
     private fun loadChapter(ch: Chapter, para: Int = 0, play: Boolean = false, silent: Boolean = false) {
         stopFocus()
         stopCountdown()
+        resetTtsClock()
         chapter = ch
         val units = ch.paragraphs.map { Tokenizer.tokenize(it.text) }
         val startPara = para.coerceIn(0, maxOf(0, ch.paraCount - 1))
@@ -179,6 +213,7 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
             rereadChapter()
             return
         }
+        resetTtsClock()
         _state.value = _state.value.copy(playing = true)
         maybeSpeak()
         startFocus()
@@ -195,6 +230,7 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
         val ch = chapter ?: return
         val p = para.coerceIn(0, ch.paraCount - 1)
         stopFocus()
+        resetTtsClock()
         _state.value = _state.value.copy(paraIndex = p, unitIndex = 0, chapterEnded = false)
         AppState.recordHistory(ch.bookId, ch.index, p)
         _scrollToPara.tryEmit(p)
@@ -210,6 +246,7 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
         val p = para.coerceIn(0, ch.paraCount - 1)
         val u = unit.coerceIn(0, maxOf(0, (_state.value.units.getOrNull(p)?.size ?: 1) - 1))
         stopFocus()
+        resetTtsClock()
         _state.value = _state.value.copy(paraIndex = p, unitIndex = u, chapterEnded = false)
         AppState.recordHistory(ch.bookId, ch.index, p, u)
         _scrollToPara.tryEmit(p)
@@ -219,12 +256,27 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
         }
     }
 
-    /** TTS agent: move focus one unit at a time toward the char offset reported by onRangeStart. */
+    /**
+     * TTS agent: the spoken position IS the focus position.
+     * Called from ReaderTts.onRangeStart (via PlaybackHost) with the char
+     * offset the engine has just started speaking, in the current paragraph.
+     * Sets the marker to that unit unconditionally — forward when speech
+     * advances, and BACKWARD if the timer stepper ever ran ahead of the
+     * voice, so the marker can never sit ahead of what is being spoken.
+     * Boundaries from a stale utterance (previous paragraph still draining
+     * after a jump / chapter change) are ignored via [speakParaIndex].
+     */
     fun syncFocusToChar(charIndex: Int) {
         val s = _state.value
+        if (!s.playing) return
         val units = s.units.getOrNull(s.paraIndex) ?: return
-        val target = units.indexOfLast { it.offset <= charIndex }.coerceAtLeast(0)
-        if (target > s.unitIndex) _state.value = s.copy(unitIndex = target)
+        if (units.isEmpty()) return
+        if (s.paraIndex != speakParaIndex) return
+        val target = Tokenizer.unitIndexForChar(units, charIndex)
+        ttsHeardForPara = true
+        lastTtsHeardAtMs = SystemClock.elapsedRealtime()
+        if (target > ttsConfirmedUnit) ttsConfirmedUnit = target
+        if (target != s.unitIndex) _state.value = s.copy(unitIndex = target)
     }
 
     // ---- PlaybackControlListener (item 6, lock-screen / headphone remote) ----
@@ -251,7 +303,9 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
     private fun maybeSpeak() {
         if (!AppState.ttsOn.value) return
         val ch = chapter ?: return
-        val text = ch.paragraphs.getOrNull(_state.value.paraIndex)?.text ?: return
+        val paraIndex = _state.value.paraIndex
+        val text = ch.paragraphs.getOrNull(paraIndex)?.text ?: return
+        speakParaIndex = paraIndex
         _speakRequest.tryEmit(text)
     }
 
@@ -273,6 +327,32 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
                 delay(ms)
                 val now = _state.value
                 if (!now.playing) break
+                // Single-clock clamp (#4): while TTS is speaking and has
+                // reported word boundaries for this paragraph, this stepper
+                // may only catch up to the last unit the voice confirmed —
+                // it waits instead of stepping ahead of speech. A unit step
+                // is allowed up to the confirmed unit; advancing to the next
+                // paragraph is allowed once the voice confirmed the last
+                // unit (its speech then has one step interval to finish).
+                // If the engine never emits boundaries, or goes silent for
+                // > 4 s mid-paragraph, the stepper falls back to its own
+                // pace so playback is never stuck (the "never silent"
+                // contract). When TTS is off, this is the only clock.
+                if (AppState.ttsOn.value && ttsHeardForPara) {
+                    val stalled =
+                        SystemClock.elapsedRealtime() - lastTtsHeardAtMs > 4_000L
+                    if (stalled) {
+                        ttsHeardForPara = false
+                    } else {
+                        val atLastUnit = now.unitIndex + 1 >= units.size
+                        val allowed = if (atLastUnit) ttsConfirmedUnit >= units.size - 1
+                        else now.unitIndex + 1 <= ttsConfirmedUnit
+                        if (!allowed) {
+                            delay(60)
+                            continue
+                        }
+                    }
+                }
                 if (now.unitIndex + 1 < units.size) {
                     _state.value = now.copy(unitIndex = now.unitIndex + 1)
                 } else {
@@ -292,6 +372,7 @@ class ReaderViewModel : ViewModel(), PlaybackControlListener {
         val s = _state.value
         if (s.paraIndex + 1 < ch.paraCount) {
             val next = s.paraIndex + 1
+            resetTtsClock()
             _state.value = s.copy(paraIndex = next, unitIndex = 0)
             AppState.recordHistory(ch.bookId, ch.index, next)
             _scrollToPara.tryEmit(next)

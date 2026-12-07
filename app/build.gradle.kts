@@ -71,6 +71,12 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)
 
+    // ONNX Runtime Android (neural TTS inference — Kokoro EN + Piper ZH).
+    // Adds ~18 MB native lib per ABI (arm64-v8a in the split APK). The
+    // artifact is NOT in this VM's local Maven mirror: it resolves on CI
+    // (Maven Central, direct internet) but not in a local offline build.
+    implementation(libs.onnxruntime.android)
+
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
 }

@@ -211,7 +211,11 @@ object DocxParser {
                             }
                         }
                         "tbl" -> {
-                            tableDepth--
+                            // Malformed XML can close more tables than it
+                            // opened; never let the depth go negative (the
+                            // `== 1` checks below would then never match
+                            // again and tables would silently vanish).
+                            tableDepth = (tableDepth - 1).coerceAtLeast(0)
                             if (tableDepth == 0) {
                                 val rows = currentTableRows.orEmpty()
                                 if (rows.isNotEmpty()) {

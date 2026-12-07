@@ -64,4 +64,18 @@ object Tokenizer {
     /** Per-unit time: max(28, paraDuration/units) ms. */
     fun unitMs(paraDurationMs: Long, unitCount: Int): Long =
         maxOf(28L, if (unitCount > 0) paraDurationMs / unitCount else paraDurationMs)
+
+    /**
+     * Index of the focus unit containing [charIndex] — the last unit whose
+     * offset is at or before it. The single mapping from a spoken char
+     * position (TTS onRangeStart) to a focus unit; the ViewModel's focus
+     * clock uses this and nothing else, so the marker can only ever sit on
+     * the unit the voice has reached.
+     */
+    fun unitIndexForChar(units: List<FocusUnit>, charIndex: Int): Int {
+        if (units.isEmpty()) return 0
+        return units.indexOfLast { it.offset <= charIndex }
+            .coerceAtLeast(0)
+            .coerceAtMost(units.size - 1)
+    }
 }

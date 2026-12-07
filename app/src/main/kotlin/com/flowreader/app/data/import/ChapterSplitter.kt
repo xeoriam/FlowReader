@@ -111,7 +111,9 @@ object ChapterSplitter {
         var chartIndexInChapter = 0
 
         fun openChapter(headingText: String) {
-            currentTitle = cleanHeading(headingText)
+            // A heading that cleans to nothing (e.g. just "## ") is not a
+            // usable chapter title; fall back to the book title.
+            currentTitle = cleanHeading(headingText).ifEmpty { title }
             // Preamble chart blocks move into this chapter, so the per-chapter
             // chart counter continues from them (no duplicate node names).
             chartIndexInChapter = preamble.count { it is ParsedBlock.Chart }
@@ -166,7 +168,12 @@ object ChapterSplitter {
         }
 
         val parsedChapters = chapters.mapIndexed { index, blocks ->
-            ParsedChapter(index, chapterTitles[index], chapterTitles[index], blocks.toList())
+            // chapters / chapterTitles grow in lock-step (openChapter adds
+            // to both; the no-heading fallback adds to both), but never
+            // trust the pairing blindly — an out-of-range title falls back
+            // to the book title instead of crashing the import.
+            val chapterTitle = chapterTitles.getOrNull(index) ?: title
+            ParsedChapter(index, chapterTitle, chapterTitle, blocks.toList())
         }
 
         // EN-note pass: if the book is mostly Chinese, English paragraphs get

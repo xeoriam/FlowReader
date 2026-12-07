@@ -1,6 +1,7 @@
 package com.flowreader.app.service
 
 import android.content.Context
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -60,6 +61,15 @@ class ReaderPlayer(context: Context) : SimpleBasePlayer(context.applicationConte
     @Volatile
     private var lastDispatchedPlaying: Boolean? = null
 
+    /**
+     * Set once [handleRelease] runs. After release, SimpleBasePlayer
+     * rejects state updates — every public mutator and handler checks
+     * this first so a late call from the engine or the session can never
+     * throw (acceptance fix #7b: player lifecycle).
+     */
+    @Volatile
+    private var released: Boolean = false
+
     private fun mediaItemFor(index: Int): MediaItem = MediaItem.Builder()
         .setMediaId("flowreader-para-$index")
         .setMediaMetadata(
@@ -115,40 +125,48 @@ class ReaderPlayer(context: Context) : SimpleBasePlayer(context.applicationConte
 
     /**
      * Update the lock-screen metadata and the paragraph playlist. Called on
-     * chapter change, paragraph change and import.
+     * chapter change, paragraph change and import. A no-op after release.
      */
     fun setNowPlaying(bookTitle: String, chapterTitle: String, paraIndex: Int, totalParas: Int) {
+        if (released) return
         this.bookTitle = bookTitle
         this.chapterTitle = chapterTitle
         this.paraIndex = paraIndex.coerceAtLeast(0)
         this.totalParas = totalParas.coerceAtLeast(1)
-        invalidateState()
+        runCatching { invalidateState() }
     }
 
-    /** Called by the Reader engine when its `playing` state changes. */
+    /** Called by the Reader engine when its `playing` state changes. A no-op after release. */
     fun setPlaying(isPlaying: Boolean) {
+        if (released) return
         if (playing == isPlaying) return
         playing = isPlaying
         lastDispatchedPlaying = isPlaying
-        invalidateState()
+        runCatching { invalidateState() }
     }
 
     private fun dispatchPlay() {
         if (lastDispatchedPlaying == true) return
         lastDispatchedPlaying = true
-        controlListener?.onPlayRequested()
+        // A crashing listener (ViewModel) must not take the player — and
+        // the MediaSession thread — down with it.
+        runCatching { controlListener?.onPlayRequested() }
+            .onFailure { Log.w(TAG, "onPlayRequested failed", it) }
     }
 
     private fun dispatchPause() {
         if (lastDispatchedPlaying == false) return
         lastDispatchedPlaying = false
-        controlListener?.onPauseRequested()
+        runCatching { controlListener?.onPauseRequested() }
+            .onFailure { Log.w(TAG, "onPauseRequested failed", it) }
     }
 
     /** Play/pause arrive here (Player.play()/pause() → setPlayWhenReady). */
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        if (playWhenReady) dispatchPlay() else dispatchPause()
-        invalidateState()
+        if (!released) {
+            if (playWhenReady) dispatchPlay() else dispatchPause()
+            runCatching { invalidateState() }
+        }
         return Futures.immediateFuture(null)
     }
 
@@ -159,10 +177,11 @@ class ReaderPlayer(context: Context) : SimpleBasePlayer(context.applicationConte
      * "previous" at the start of a paragraph) is a no-op.
      */
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        if (mediaItemIndex in 0 until totalParas.coerceAtLeast(1) && mediaItemIndex != paraIndex) {
-            controlListener?.onSeekToParagraphRequested(mediaItemIndex)
+        if (!released && mediaItemIndex in 0 until totalParas.coerceAtLeast(1) && mediaItemIndex != paraIndex) {
+            runCatching { controlListener?.onSeekToParagraphRequested(mediaItemIndex) }
+                .onFailure { Log.w(TAG, "onSeekToParagraphRequested failed", it) }
         }
-        invalidateState()
+        if (!released) runCatching { invalidateState() }
         return Futures.immediateFuture(null)
     }
 
@@ -172,17 +191,23 @@ class ReaderPlayer(context: Context) : SimpleBasePlayer(context.applicationConte
     }
 
     override fun handleStop(): ListenableFuture<*> {
-        if (playing) {
+        if (!released && playing) {
             playing = false
             lastDispatchedPlaying = false
-            controlListener?.onPauseRequested()
+            runCatching { controlListener?.onPauseRequested() }
+                .onFailure { Log.w(TAG, "onPauseRequested (stop) failed", it) }
         }
-        invalidateState()
+        if (!released) runCatching { invalidateState() }
         return Futures.immediateFuture(null)
     }
 
     override fun handleRelease(): ListenableFuture<*> {
         // Released by the owning service (MediaSessionManager.release()).
+        released = true
         return Futures.immediateFuture(null)
+    }
+
+    companion object {
+        private const val TAG = "ReaderPlayer"
     }
 }

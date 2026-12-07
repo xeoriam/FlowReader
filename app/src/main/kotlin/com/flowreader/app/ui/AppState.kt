@@ -27,13 +27,50 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
-enum class FontChoice { SERIF, SANS, HAND, ROUNDED }
+/**
+ * Reader font (acceptance #9, 2026-12-07).
+ *
+ * Every option is a font family already on the device — nothing is
+ * downloaded and no font file is bundled in the APK. The three CJK faces
+ * Android actually renders distinctly are sans / serif / monospace
+ * (Noto Sans CJK / Noto Serif CJK / Noto Sans Mono CJK); the old ROUNDED
+ * entry was dropped because no rounded CJK face exists on the device and
+ * it used to fall through to the default sans — a fake option. HAND maps
+ * to [androidx.compose.ui.text.font.FontFamily.Cursive], which changes
+ * Latin/digit glyphs; CJK glyphs fall back to sans (ARCHITECTURE.md A6).
+ * SYSTEM is the device default face ([FontFamily.Default]); SANS is the
+ * explicit sans-serif face — identical on most devices, distinct on some
+ * OEM ROMs. The canonical mapping lives in ui/theme/Type.kt
+ * ([FontChoice.toFontFamily]); ReaderScreen/MinimalMode must call it.
+ *
+ * [key] is the persisted DataStore string (PreferenceKeys.FONT_FAMILY).
+ * Legacy "rounded" values (never actually persisted — setFontChoice did
+ * not write before this fix) map back to SANS.
+ */
+enum class FontChoice(val key: String) {
+    SYSTEM("system"),
+    SANS("sans"),
+    SERIF("serif"),
+    MONO("mono"),
+    HAND("hand");
+
+    companion object {
+        fun fromKey(key: String?): FontChoice = when (key) {
+            "system" -> SYSTEM
+            "sans", "rounded" -> SANS
+            "mono" -> MONO
+            "hand" -> HAND
+            else -> SERIF
+        }
+    }
+}
 
 /**
  * Shared in-memory app state (Home ↔ Reader).
  *
- * Persistence: language + night-manual go through the existing DataStore keys
- * in data/local/Preferences.kt (read-only file — no new keys added there).
+ * Persistence: language + night-manual + font choice/size go through the
+ * existing DataStore keys in data/local/Preferences.kt (read-only file —
+ * no new keys added there).
  * The book (with its review nodes) comes from Room via [bindActiveBook];
  * bookmarks, history and progress are Room-backed too ([bindUserData] collects
  * the repository flows for the active book), and node renames / soft-deletes
@@ -123,6 +160,10 @@ object AppState {
             val prefs = appContext!!.flowReaderDataStore.data.first()
             _language.value = prefs[PreferenceKeys.LANGUAGE] ?: "zh"
             prefs[PreferenceKeys.NIGHT_MODE]?.let { _nightManual.value = it }
+            // Font choice + size survive restarts (#9): they were in-memory
+            // only before this fix, so a restart always reset to serif/18.
+            _fontChoice.value = FontChoice.fromKey(prefs[PreferenceKeys.FONT_FAMILY])
+            _fontSizeSp.value = (prefs[PreferenceKeys.FONT_SIZE_SP] ?: 18).coerceIn(16, 24)
             reevaluateNight()
         }
     }
@@ -222,8 +263,18 @@ object AppState {
         scope.launch { appContext?.flowReaderDataStore?.edit { it[PreferenceKeys.LANGUAGE] = lang } }
     }
 
-    fun setFontChoice(f: FontChoice) { _fontChoice.value = f }
-    fun setFontSizeSp(v: Int) { _fontSizeSp.value = v.coerceIn(16, 24) }
+    /** Applies immediately (reading text re-reads [fontChoice]) and persists to DataStore (#9). */
+    fun setFontChoice(f: FontChoice) {
+        _fontChoice.value = f
+        scope.launch { appContext?.flowReaderDataStore?.edit { it[PreferenceKeys.FONT_FAMILY] = f.key } }
+    }
+
+    /** Applies immediately and persists to DataStore (#9 — size was in-memory only before). */
+    fun setFontSizeSp(v: Int) {
+        val size = v.coerceIn(16, 24)
+        _fontSizeSp.value = size
+        scope.launch { appContext?.flowReaderDataStore?.edit { it[PreferenceKeys.FONT_SIZE_SP] = size } }
+    }
     fun setSpeed(v: Float) { _speed.value = v.coerceIn(0.5f, 3.0f) }
     fun setTtsOn(on: Boolean) { _ttsOn.value = on }
     fun setEngine(e: String) { _engine.value = e }

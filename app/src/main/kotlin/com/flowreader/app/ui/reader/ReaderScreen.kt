@@ -6,16 +6,19 @@ import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -81,12 +84,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.flowreader.app.CrashContext
 import com.flowreader.app.data.model.Chapter
 import com.flowreader.app.data.model.ContentBlock
 import com.flowreader.app.data.model.SleepMode
 import com.flowreader.app.ui.AppState
 import com.flowreader.app.ui.FontChoice
 import com.flowreader.app.ui.I18n
+import com.flowreader.app.ui.components.rememberUiSounds
+import com.flowreader.app.ui.components.uiClick
 import com.flowreader.app.ui.theme.AccentInk
 import com.flowreader.app.ui.theme.Ink2
 import com.flowreader.app.ui.theme.Ink3
@@ -96,6 +102,7 @@ import com.flowreader.app.ui.theme.OrangeAccent
 import com.flowreader.app.ui.theme.SoftBackground
 import com.flowreader.app.ui.theme.Surface2
 import com.flowreader.app.ui.theme.Surface3
+import com.flowreader.app.ui.theme.toFontFamily
 import kotlinx.coroutines.flow.first
 
 /**
@@ -123,6 +130,19 @@ fun ReaderScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val book by AppState.book.collectAsStateWithLifecycle()
     val chapter = viewModel.chapter()
+
+    // Crash context (gap 2): the reader is showing this chapter — a crash
+    // log must name the book + chapter, not "unknown". Keyed on chapter /
+    // book / language so a chapter change or import refreshes it.
+    LaunchedEffect(chapter, book, lang) {
+        val ch = chapter ?: return@LaunchedEffect
+        val b = book
+        CrashContext.screen = "reader"
+        CrashContext.bookId = ch.bookId
+        CrashContext.bookTitle = b?.let { if (lang == "en") it.titleEn else it.title } ?: ch.bookId
+        CrashContext.chapterIndex = ch.index
+        CrashContext.chapterTitle = if (lang == "en") ch.titleEn else ch.titleZh
+    }
 
     LaunchedEffect(initialChapter, initialPara) {
         AppState.book.first { it != null }
@@ -207,18 +227,11 @@ private fun NormalReader(
         }
     }
 
-    val fontFamily = when (fontChoice) {
-        FontChoice.SERIF -> FontFamily.Serif
-        FontChoice.HAND -> FontFamily.Cursive
-        else -> FontFamily.Default
-    }
+    val fontFamily = fontChoice.toFontFamily()
 
     Column(Modifier.fillMaxSize().background(colors.background)) {
         ReaderTopBar(
-            chapter = chapter, state = state, lang = lang, night = night,
-            bookmarksCount = bookmarks.size, sleepMode = sleepMode,
-            sleepRemaining = sleepRemaining,
-            viewModel = viewModel,
+            chapter = chapter, state = state, lang = lang,
             onBack = {
                 viewModel.backToHome()
                 onBack()
@@ -311,7 +324,7 @@ private fun NormalReader(
                                 .clip(CircleShape)
                                 .background(colors.surface)
                                 .border(1.dp, LineColor, CircleShape)
-                                .clickable {
+                                .uiClick {
                                     viewModel.jumpToNode(node.flowIndex, node.paraIndex, node.name)
                                 },
                             contentAlignment = Alignment.Center,
@@ -326,19 +339,24 @@ private fun NormalReader(
                     }
                 }
             }
+            if (state.panel != ReaderPanel.NONE) {
+                PanelScrim(onDismiss = { viewModel.closePanels() })
+            }
         }
-        // Panels (exactly one open at a time).
+        // Panels (exactly one open at a time). Rounded top corners (24 dp)
+        // and a 300 ms expand + fade so they glide in/out instead of jumping.
         AnimatedVisibility(
             visible = state.panel != ReaderPanel.NONE,
-            enter = expandVertically(),
-            exit = shrinkVertically(),
+            enter = expandVertically(animationSpec = tween(300)) + fadeIn(animationSpec = tween(300)),
+            exit = shrinkVertically(animationSpec = tween(300)) + fadeOut(animationSpec = tween(300)),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(460.dp)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .background(colors.surface)
-                    .border(1.dp, LineColor)
+                    .border(1.dp, LineColor, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
@@ -353,17 +371,21 @@ private fun NormalReader(
             }
         }
         ReaderDock(
-            state = state, lang = lang, speed = speed, ttsOn = ttsOn,
-            engine = engine, fontChoice = fontChoice,
+            chapter = chapter, state = state, lang = lang, speed = speed, ttsOn = ttsOn,
+            engine = engine, fontChoice = fontChoice, night = night,
             sleepMode = sleepMode, sleepRemaining = sleepRemaining,
-            ambienceCount = ambienceActive.size,
+            ambienceCount = ambienceActive.size, bookmarksCount = bookmarks.size,
             viewModel = viewModel,
         )
     }
 }
 
 // ---------------------------------------------------------------------------
-// Top bar + util row
+// Top bar — back + chapter title only (#2).
+// Every control that used to live here (nodes / bookmark / timer / night,
+// plus the orientation + minimal buttons) now lives in the bottom dock
+// (ReaderDock). The title stays centred by balancing the 48 dp back button
+// with an equal spacer on the right.
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -371,16 +393,10 @@ private fun ReaderTopBar(
     chapter: Chapter,
     state: ReaderState,
     lang: String,
-    night: Boolean,
-    bookmarksCount: Int,
-    sleepMode: SleepMode,
-    sleepRemaining: Int,
-    viewModel: ReaderViewModel,
     onBack: () -> Unit,
 ) {
-    val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val uiSounds = rememberUiSounds()
     Column(
         Modifier
             .fillMaxWidth()
@@ -389,13 +405,16 @@ private fun ReaderTopBar(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(
-                onClick = onBack,
+                onClick = {
+                    uiSounds.playClick()
+                    onBack()
+                },
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Surface2),
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = InkText, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = InkText, modifier = Modifier.size(20.dp))
             }
             Column(
                 Modifier.weight(1f).padding(horizontal = 8.dp),
@@ -411,20 +430,7 @@ private fun ReaderTopBar(
                     fontSize = 11.sp, color = Ink2,
                 )
             }
-            IconButton(onClick = {
-                val activity = context as? Activity
-                activity?.requestedOrientation = if (isLandscape) {
-                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                } else {
-                    ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                }
-                AppState.toast(if (isLandscape) "toast.portrait" else "toast.landscape")
-            }) {
-                Icon(Icons.Filled.Fullscreen, contentDescription = "Landscape", tint = InkText)
-            }
-            IconButton(onClick = { viewModel.setMinimal(true) }) {
-                Icon(Icons.Filled.Minimize, contentDescription = "Minimal", tint = InkText)
-            }
+            Spacer(Modifier.size(48.dp))
         }
         // Progress bar: (currentPara+1)/totalParas.
         val frac = (state.paraIndex + 1).toFloat() / chapter.paraCount.coerceAtLeast(1)
@@ -432,95 +438,18 @@ private fun ReaderTopBar(
             Modifier
                 .fillMaxWidth()
                 .height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
                 .background(Surface3)
                 .padding(top = 8.dp),
         ) {
-            Box(Modifier.fillMaxWidth(frac).height(3.dp).background(OrangeAccent))
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            UtilPill(
-                label = I18n.t("util.nodes", lang),
-                icon = Icons.Filled.BarChart,
-                hot = state.panel == ReaderPanel.NODES,
-                activeBlack = false,
-                onClick = { viewModel.togglePanel(ReaderPanel.NODES) },
-            )
-            UtilPill(
-                label = if (bookmarksCount > 0) I18n.t("util.bookmark.n", lang, bookmarksCount)
-                else I18n.t("util.bookmark", lang),
-                icon = if (bookmarksCount > 0) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                hot = false, activeBlack = false,
-                onClick = {
-                    val para = chapter.paragraphs.getOrNull(state.paraIndex) ?: return@UtilPill
-                    AppState.addBookmark(
-                        chapter.bookId, chapter.index, state.paraIndex, para.text,
-                        AppState.bookmarkNote.value,
-                    )
-                    AppState.toast(
-                        "toast.bm.added", lang,
-                        if (lang == "en") chapter.shortEn else chapter.shortZh,
-                        state.paraIndex + 1,
-                    )
-                },
-            )
-            UtilPill(
-                label = when (sleepMode) {
-                    SleepMode.OFF -> I18n.t("util.sleep", lang)
-                    SleepMode.CHAPTER_END -> I18n.t("util.sleep.chapter", lang)
-                    else -> I18n.t("util.sleep.min", lang, sleepRemaining)
-                },
-                icon = Icons.Filled.Timer,
-                hot = sleepMode != SleepMode.OFF,
-                activeBlack = false,
-                onClick = { viewModel.togglePanel(ReaderPanel.SLEEP) },
-            )
-            UtilPill(
-                label = I18n.t("util.night", lang),
-                icon = Icons.Filled.NightsStay,
-                hot = false,
-                activeBlack = night,
-                onClick = {
-                    val on = !night
-                    AppState.setNightManual(on)
-                    AppState.toast(if (on) "toast.night.on" else "toast.night.off")
-                },
+            Box(
+                Modifier
+                    .fillMaxWidth(frac)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(OrangeAccent),
             )
         }
-    }
-}
-
-@Composable
-private fun RowScope.UtilPill(label: String, icon: ImageVector, hot: Boolean, activeBlack: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .weight(1f)
-            .height(32.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                when {
-                    activeBlack -> InkText
-                    hot -> SoftBackground
-                    else -> Surface2
-                },
-            )
-            .border(
-                1.dp,
-                if (hot) OrangeAccent else LineColor,
-                RoundedCornerShape(999.dp),
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = if (activeBlack) Color.White else InkText, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = label, fontSize = 12.sp, fontWeight = FontWeight.W700,
-            color = if (activeBlack) Color.White else InkText,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -555,7 +484,7 @@ private fun ParagraphItem(
             .fillMaxWidth()
             .alpha(alpha)
             .offset(y = if (!isCurrent && !isSeen) 6.dp else 0.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(if (isCurrent) SoftBackground else Color.Transparent)
             .padding(horizontal = 6.dp, vertical = 8.dp)
             .clickable { onParaTap() },
@@ -663,7 +592,7 @@ private fun ChartBlockView(block: ContentBlock.Chart, lang: String) {
             Text(block.tag, fontSize = 11.sp, fontWeight = FontWeight.W700, color = AccentInk)
         }
         Spacer(Modifier.height(10.dp))
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, LineColor, RoundedCornerShape(8.dp))) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).border(1.dp, LineColor, RoundedCornerShape(18.dp))) {
             Row(Modifier.fillMaxWidth().background(Surface3)) {
                 block.headers.forEach { h ->
                     Text(
@@ -703,6 +632,7 @@ private fun EndCard(
     onBackToHome: () -> Unit,
 ) {
     val isLast = !viewModel.hasNextChapter()
+    val uiSounds = rememberUiSounds()
     // Dedicated end-card heading from the book (sample ch. 2–3); imported
     // books and metadata-only chapters fall back to the generic strings.
     val heading = if (lang == "en") {
@@ -732,7 +662,10 @@ private fun EndCard(
             )
             Spacer(Modifier.height(14.dp))
             Button(
-                onClick = { viewModel.rereadChapter() },
+                onClick = {
+                    uiSounds.playClick()
+                    viewModel.rereadChapter()
+                },
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = OrangeAccent),
                 shape = RoundedCornerShape(999.dp),
@@ -741,7 +674,10 @@ private fun EndCard(
             }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
-                onClick = onBackToHome,
+                onClick = {
+                    uiSounds.playClick()
+                    onBackToHome()
+                },
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 shape = RoundedCornerShape(999.dp),
             ) {
@@ -759,7 +695,10 @@ private fun EndCard(
             )
             Spacer(Modifier.height(14.dp))
             Button(
-                onClick = { viewModel.nextChapter(play = true) },
+                onClick = {
+                    uiSounds.playClick()
+                    viewModel.nextChapter(play = true)
+                },
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = OrangeAccent),
                 shape = RoundedCornerShape(999.dp),
@@ -778,7 +717,10 @@ private fun EndCard(
                 )
                 Switch(
                     checked = autoNext,
-                    onCheckedChange = { viewModel.setAutoNext(it) },
+                    onCheckedChange = {
+                        uiSounds.playClick()
+                        viewModel.setAutoNext(it)
+                    },
                 )
             }
             if (state.countdown > 0) {
@@ -789,7 +731,10 @@ private fun EndCard(
                         fontSize = 13.sp, color = AccentInk,
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedButton(onClick = { viewModel.cancelCountdown() }) {
+                    OutlinedButton(onClick = {
+                        uiSounds.playClick()
+                        viewModel.cancelCountdown()
+                    }) {
                         Text(if (lang == "en") "Cancel" else "取消", fontSize = 12.sp)
                     }
                 }
@@ -799,23 +744,37 @@ private fun EndCard(
 }
 
 // ---------------------------------------------------------------------------
-// Dock: play button, speed slider, 7 chips
+// Dock (#2): the ONLY control bar in the reader. Everything that used to
+// live in the top button row now lives here: play/pause, flow speed, font,
+// minimalist, timer, night, nodes, bookmark, ambience, voice — plus the
+// read-aloud toggle and the orientation switch (both also used to be in the
+// top bar). Chips wrap in a FlowRow so every control stays visible without
+// horizontal scrolling; each tap target is 48 dp. The dock sits in the
+// Column flow below the LazyColumn (which has weight 1f), so it never
+// overlays the reading text — the list scrolls in its own bounds above it.
 // ---------------------------------------------------------------------------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReaderDock(
+    chapter: Chapter,
     state: ReaderState,
     lang: String,
     speed: Float,
     ttsOn: Boolean,
     engine: String,
     fontChoice: FontChoice,
+    night: Boolean,
     sleepMode: SleepMode,
     sleepRemaining: Int,
     ambienceCount: Int,
+    bookmarksCount: Int,
     viewModel: ReaderViewModel,
 ) {
+    val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
+    val uiSounds = rememberUiSounds()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Column(
         Modifier
             .fillMaxWidth()
@@ -825,9 +784,12 @@ private fun ReaderDock(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(
-                onClick = { viewModel.togglePlay() },
+                onClick = {
+                    uiSounds.playClick()
+                    viewModel.togglePlay()
+                },
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(OrangeAccent),
             ) {
@@ -863,12 +825,12 @@ private fun ReaderDock(
                 )
             }
         }
-        Row(
+        FlowRow(
             Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(top = 6.dp),
+                .padding(top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             DockChip(
                 label = if (ambienceCount > 0) I18n.t("chip.sound.n", lang, ambienceCount) else I18n.t("chip.sound", lang),
@@ -894,10 +856,11 @@ private fun ReaderDock(
             )
             DockChip(
                 label = when (fontChoice) {
-                    FontChoice.SERIF -> I18n.t("chip.font.serif", lang)
+                    FontChoice.SYSTEM -> I18n.t("chip.font.system", lang)
                     FontChoice.SANS -> I18n.t("chip.font.sans", lang)
+                    FontChoice.SERIF -> I18n.t("chip.font.serif", lang)
+                    FontChoice.MONO -> I18n.t("chip.font.mono", lang)
                     FontChoice.HAND -> I18n.t("chip.font.hand", lang)
-                    FontChoice.ROUNDED -> I18n.t("chip.font.rounded", lang)
                 },
                 icon = Icons.Filled.Minimize,
                 active = state.panel == ReaderPanel.FONT,
@@ -918,10 +881,51 @@ private fun ReaderDock(
                 onClick = { viewModel.togglePanel(ReaderPanel.SLEEP) },
             )
             DockChip(
+                label = I18n.t("util.night", lang),
+                icon = Icons.Filled.NightsStay,
+                active = night,
+                onClick = {
+                    val on = !night
+                    AppState.setNightManual(on)
+                    AppState.toast(if (on) "toast.night.on" else "toast.night.off")
+                },
+            )
+            DockChip(
                 label = I18n.t("chip.nodes", lang),
                 icon = Icons.Filled.BarChart,
                 active = state.panel == ReaderPanel.NODES,
                 onClick = { viewModel.togglePanel(ReaderPanel.NODES) },
+            )
+            DockChip(
+                label = if (bookmarksCount > 0) I18n.t("util.bookmark.n", lang, bookmarksCount)
+                else I18n.t("util.bookmark", lang),
+                icon = if (bookmarksCount > 0) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                active = false,
+                onClick = {
+                    val para = chapter.paragraphs.getOrNull(state.paraIndex) ?: return@DockChip
+                    AppState.addBookmark(
+                        chapter.bookId, chapter.index, state.paraIndex, para.text,
+                        AppState.bookmarkNote.value,
+                    )
+                    AppState.toast(
+                        "toast.bm.added", lang,
+                        if (lang == "en") chapter.shortEn else chapter.shortZh,
+                        state.paraIndex + 1,
+                    )
+                },
+            )
+            DockChip(
+                label = I18n.t(if (isLandscape) "portrait" else "landscape", lang),
+                icon = Icons.Filled.Fullscreen,
+                active = false,
+                onClick = {
+                    val activity = context as? Activity
+                    activity?.requestedOrientation = if (isLandscape) {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    }
+                },
             )
         }
     }
@@ -931,15 +935,15 @@ private fun ReaderDock(
 private fun DockChip(label: String, icon: ImageVector, active: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
-            .height(32.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (active) OrangeAccent else Surface2)
             .border(1.dp, if (active) OrangeAccent else LineColor, RoundedCornerShape(999.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 11.dp, vertical = 5.dp),
+            .uiClick { onClick() }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = if (active) Color.White else InkText, modifier = Modifier.size(15.dp))
+        Icon(icon, contentDescription = null, tint = if (active) Color.White else InkText, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(4.dp))
         Text(
             label, fontSize = 12.sp, fontWeight = FontWeight.W600,

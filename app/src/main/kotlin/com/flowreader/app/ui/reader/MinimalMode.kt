@@ -53,11 +53,16 @@ import com.flowreader.app.ui.theme.Ink3
 import com.flowreader.app.ui.theme.InkText
 import com.flowreader.app.ui.theme.LineColor
 import com.flowreader.app.ui.theme.OrangeAccent
+import com.flowreader.app.ui.theme.toFontFamily
 import kotlin.math.roundToInt
 
 /**
  * Minimal mode (§1.4): a single horizontally scrolling line of text.
  * Focus unit anchored at 38% of viewport width; edge fade; bottom progress bar.
+ * The scroll follows [ReaderState.unitIndex], which the ViewModel drives from
+ * ONE clock — the spoken position (TTS onRangeStart) when TTS is on, the
+ * timer stepper otherwise — so the pill below can never sit ahead of the
+ * voice (#4). The scroll itself is animated (animateScrollTo), never a jump.
  * Width estimation: CJK char ≈ 1.0 em, Latin char ≈ 0.5 em (approximation —
  * exact per-unit measurement would need onGloballyPositioned per unit).
  */
@@ -76,11 +81,7 @@ fun MinimalStage(
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val fontSize = if (isLandscape) 25.sp else 22.sp
-    val fontFamily = when (fontChoice) {
-        FontChoice.SERIF -> FontFamily.Serif
-        FontChoice.HAND -> FontFamily.Cursive
-        else -> FontFamily.Default
-    }
+    val fontFamily = fontChoice.toFontFamily()
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
 
@@ -151,13 +152,17 @@ fun MinimalStage(
                                 isRead -> Ink2
                                 else -> Ink3
                             },
+                            // Focus marker (#8): a fully rounded pill (999 dp),
+                            // never a square. Every unit carries the SAME
+                            // padding so the highlight moving from one unit
+                            // to the next cannot shift the line's layout.
                             modifier = Modifier
                                 .then(
                                     if (isCurrent) Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(RoundedCornerShape(999.dp))
                                         .background(OrangeAccent)
                                         .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    else Modifier.padding(horizontal = 1.dp, vertical = 2.dp),
+                                    else Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                                 )
                                 .clickable { onTapUnit(p, u) },
                         )
@@ -250,11 +255,12 @@ fun FloatingBall(
 
         if (ballHidden) {
             // Edge tab (14×58 dp) at the right edge, vertically centred.
+            // Half-pill on its free edge (#8 radius system).
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .size(14.dp, 58.dp)
-                    .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                    .clip(RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp))
                     .background(InkText.copy(alpha = 0.45f))
                     .clickable { onRecall() },
             )
@@ -322,8 +328,8 @@ fun FloatingBall(
                         )
                     }
                     .width(150.dp)
-                    .shadow(8.dp, RoundedCornerShape(16.dp))
-                    .clip(RoundedCornerShape(16.dp))
+                    .shadow(8.dp, RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(Color.White)
                     .padding(vertical = 6.dp),
             ) {

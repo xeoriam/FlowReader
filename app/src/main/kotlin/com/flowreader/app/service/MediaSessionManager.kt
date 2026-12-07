@@ -28,6 +28,10 @@ class MediaSessionManager(context: Context, val player: ReaderPlayer) {
 
     val session: MediaSession
 
+    /** Set by [release]; after release every call is a no-op (idempotent). */
+    @Volatile
+    private var released: Boolean = false
+
     init {
         val sessionActivity = PendingIntent.getActivity(
             appContext,
@@ -43,15 +47,20 @@ class MediaSessionManager(context: Context, val player: ReaderPlayer) {
 
     /** Update lock-screen metadata (call on chapter change / import). */
     fun setNowPlaying(bookTitle: String, chapterTitle: String, paraIndex: Int, totalParas: Int) {
-        player.setNowPlaying(bookTitle, chapterTitle, paraIndex, totalParas)
+        if (released) return
+        runCatching { player.setNowPlaying(bookTitle, chapterTitle, paraIndex, totalParas) }
     }
 
     /** Mirror the Reader engine's `playing` state to the lock screen. */
     fun setPlaying(isPlaying: Boolean) {
-        player.setPlaying(isPlaying)
+        if (released) return
+        runCatching { player.setPlaying(isPlaying) }
     }
 
+    /** Idempotent: safe to call twice (service onDestroy + container clear). */
     fun release() {
+        if (released) return
+        released = true
         runCatching { session.release() }
         runCatching { player.release() }
     }

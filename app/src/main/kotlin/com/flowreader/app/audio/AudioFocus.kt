@@ -22,32 +22,40 @@ class AudioFocus(context: Context) {
 
     var listener: Listener? = null
 
-    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    // getSystemService(AUDIO_SERVICE) is documented non-null, but a null /
+    // wrong-typed service must degrade to "no focus" rather than crash
+    // the app at construction time.
+    private val audioManager: AudioManager? = runCatching {
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }.getOrNull()
     private var focusRequest: AudioFocusRequest? = null
     private var pausedForFocusLoss = false
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        // This runs on the main thread from the system; a crashing
+        // listener must never propagate out of the callback.
         when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 if (pausedForFocusLoss) {
                     pausedForFocusLoss = false
-                    listener?.onResumeAfterFocusLoss()
+                    runCatching { listener?.onResumeAfterFocusLoss() }
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 pausedForFocusLoss = true
-                listener?.onPauseForFocusLoss()
+                runCatching { listener?.onPauseForFocusLoss() }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
                 pausedForFocusLoss = false
-                listener?.onPauseForFocusLoss()
+                runCatching { listener?.onPauseForFocusLoss() }
             }
         }
     }
 
     /** Request focus; returns true when granted (or already held). */
     fun request(): Boolean {
+        val manager = audioManager ?: return false
         if (focusRequest != null) return true
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -59,7 +67,8 @@ class AudioFocus(context: Context) {
                 )
                 .setOnAudioFocusChangeListener(focusChangeListener)
                 .build()
-            val result = audioManager.requestAudioFocus(request)
+            val result = runCatching { manager.requestAudioFocus(request) }
+                .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
             if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
                 focusRequest = request
                 true
@@ -68,21 +77,26 @@ class AudioFocus(context: Context) {
             }
         } else {
             @Suppress("DEPRECATION")
-            val result = audioManager.requestAudioFocus(
-                focusChangeListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
+            val result = runCatching {
+                manager.requestAudioFocus(
+                    focusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN,
+                )
+            }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
             result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         }
     }
 
     fun abandon() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(focusChangeListener)
+        val manager = audioManager
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { manager?.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                manager?.abandonAudioFocus(focusChangeListener)
+            }
         }
         focusRequest = null
         pausedForFocusLoss = false

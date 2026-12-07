@@ -10,7 +10,8 @@ val OrangeAccentDark = Color(0xFFE85C1F)   // pressed / darker accent
 val SoftBackground = Color(0xFFFFF3ED)     // accent-soft: current-paragraph bg
 val AccentInk = Color(0xFFB4532A)          // text on accent-soft
 val PureWhite = Color(0xFFFFFFFF)          // surface
-val AppBg = Color(0xFFF2F2F4)              // day app background
+val AppBg = Color(0xFFF2F2F4)              // preview's desktop page backdrop
+// outside the phone; the native app background is PureWhite (see Theme.kt).
 val Surface2 = Color(0xFFF7F7F8)           // mini cards, chips, chart blocks
 val Surface3 = Color(0xFFEFEFEF)           // progress tracks, table header
 val InkText = Color(0xFF17171A)            // primary text / hero card bg

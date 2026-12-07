@@ -1,10 +1,35 @@
 package com.flowreader.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
+
+/**
+ * Radius system — the preview's rounded/flowing language (§8):
+ * Card 24 / Hero 28 / Row 18 / Panel 20 / Pill 999. No hard square corners
+ * on controls: buttons and chips use Pill, cards use Card, hero uses Hero,
+ * list rows use Row, panels/end-cards use Panel.
+ */
+object FlowRadii {
+    val Card = 24.dp
+    val Hero = 28.dp
+    val Row = 18.dp
+    val Panel = 20.dp
+    val Pill = 999.dp
+}
+
+/** Material3 shapes wired to the radius system. */
+val FlowReaderShapes = Shapes(
+    small = RoundedCornerShape(FlowRadii.Row),       // 18 — list rows, small tiles
+    medium = RoundedCornerShape(FlowRadii.Card),     // 24 — cards
+    large = RoundedCornerShape(FlowRadii.Hero),      // 28 — hero, sheets
+    extraLarge = RoundedCornerShape(FlowRadii.Pill), // 999 — pills, chips
+)
 
 private val LightColorScheme = lightColorScheme(
     primary = OrangeAccent,
@@ -12,7 +37,10 @@ private val LightColorScheme = lightColorScheme(
     primaryContainer = SoftBackground,
     onPrimaryContainer = InkText,
     secondary = OrangeAccentDark,
-    background = AppBg,
+    // Pure-white background: the preview's phone surface is white; the
+    // #F2F2F4 grey (AppBg) is only the desktop page backdrop outside the
+    // phone, which does not exist on native.
+    background = PureWhite,
     onBackground = InkText,
     surface = PureWhite,
     onSurface = InkText,
@@ -55,6 +83,7 @@ fun FlowReaderTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
+        shapes = FlowReaderShapes,
         content = content,
     )
 }

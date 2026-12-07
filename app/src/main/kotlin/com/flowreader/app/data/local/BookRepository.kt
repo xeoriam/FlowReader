@@ -1,5 +1,6 @@
 package com.flowreader.app.data.local
 
+import android.util.Log
 import com.flowreader.app.data.import.NodeJson
 import com.flowreader.app.data.import.ParsedBlock
 import com.flowreader.app.data.import.ParsedBook
@@ -9,6 +10,7 @@ import com.flowreader.app.data.model.ContentBlock
 import com.flowreader.app.data.model.ReviewNode
 import com.flowreader.app.data.store.SettingsStore
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -60,13 +62,22 @@ class BookRepository(
         }
 
     suspend fun getActiveBook(): BookWithChapters? {
-        val lastId = settingsStore.lastBookId.first()
-        if (lastId != null) {
-            val withChapters = chapterDao.getBookWithChapters(lastId)
-            if (withChapters != null) return withChapters
+        // A DB / DataStore failure (or a read racing the first-launch seed)
+        // must surface as "no book yet", never as a crash in the caller.
+        return try {
+            val lastId = settingsStore.lastBookId.first()
+            if (lastId != null) {
+                val withChapters = chapterDao.getBookWithChapters(lastId)
+                if (withChapters != null) return withChapters
+            }
+            val fallback = bookDao.getFallbackBook() ?: return null
+            chapterDao.getBookWithChapters(fallback.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "getActiveBook failed; returning null", e)
+            null
         }
-        val fallback = bookDao.getFallbackBook() ?: return null
-        return chapterDao.getBookWithChapters(fallback.id)
     }
 
     suspend fun getBookWithChapters(bookId: String): BookWithChapters? =
@@ -171,15 +182,38 @@ class BookRepository(
     suspend fun getNodesForChapter(chapterId: String): List<ReviewNodeEntity> =
         nodeDao.getNodesForChapter(chapterId)
 
-    /** Rename on commit = instant save (spec §1.3). */
+    /** Rename on commit = instant save (spec §1.3). Blank names are ignored. */
     suspend fun renameNode(nodeId: String, name: String) {
-        nodeDao.renameNode(nodeId, name.trim())
+        if (name.isBlank()) return
+        try {
+            nodeDao.renameNode(nodeId, name.trim())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "renameNode failed for $nodeId", e)
+        }
     }
 
     /** Soft-delete; the row stays greyed-out with a Restore button. */
-    suspend fun deleteNode(nodeId: String) = nodeDao.setNodeDeleted(nodeId, true)
+    suspend fun deleteNode(nodeId: String) {
+        try {
+            nodeDao.setNodeDeleted(nodeId, true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "deleteNode failed for $nodeId", e)
+        }
+    }
 
-    suspend fun restoreNode(nodeId: String) = nodeDao.setNodeDeleted(nodeId, false)
+    suspend fun restoreNode(nodeId: String) {
+        try {
+            nodeDao.setNodeDeleted(nodeId, false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "restoreNode failed for $nodeId", e)
+        }
+    }
 
     suspend fun exportNodesJson(bookId: String): String =
         NodeJson.export(nodeDao.getNodesForBook(bookId))
@@ -187,19 +221,30 @@ class BookRepository(
     /**
      * Apply an imported node JSON document to [bookId]'s nodes (matched by
      * `id` or `original` name). Returns the number of matched nodes, or -1
-     * when the file is not a valid node JSON document.
+     * when the file is not a valid node JSON document. One bad entry or
+     * one failed write must not abort the rest of the import.
      */
     suspend fun importNodesJson(bookId: String, json: String): Int {
         val entries = NodeJson.parse(json) ?: return -1
-        val current = nodeDao.getNodesForBook(bookId)
+        val current = try {
+            nodeDao.getNodesForBook(bookId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "importNodesJson: could not read nodes for $bookId", e)
+            return -1
+        }
         val byId = current.associateBy { it.id }
         val byOriginal = current.associateBy { it.originalName }
         var matched = 0
         for (entry in entries) {
             val node = byId[entry.id] ?: byOriginal[entry.original] ?: continue
+            if (entry.name.isBlank()) continue
             matched++
-            nodeDao.renameNode(node.id, entry.name)
-            nodeDao.setNodeDeleted(node.id, entry.deleted)
+            runCatching { nodeDao.renameNode(node.id, entry.name) }
+                .onFailure { Log.w(TAG, "importNodesJson: rename failed for ${node.id}", it) }
+            runCatching { nodeDao.setNodeDeleted(node.id, entry.deleted) }
+                .onFailure { Log.w(TAG, "importNodesJson: delete-flag failed for ${node.id}", it) }
         }
         return matched
     }
@@ -215,6 +260,7 @@ class BookRepository(
     /**
      * Add a bookmark at [paraIndex] of [chapterIndex]. The snippet is the
      * paragraph text, whitespace-collapsed, first 44 chars (spec §2.2).
+     * Out-of-range indices are clamped, never trusted blindly.
      */
     suspend fun addBookmark(
         bookId: String,
@@ -227,8 +273,8 @@ class BookRepository(
         val bookmark = BookmarkEntity(
             id = UUID.randomUUID().toString(),
             bookId = bookId,
-            chapterIndex = chapterIndex,
-            paraIndex = paraIndex,
+            chapterIndex = chapterIndex.coerceAtLeast(0),
+            paraIndex = paraIndex.coerceAtLeast(0),
             note = note.trim(),
             snippet = snippet,
             createdAt = System.currentTimeMillis(),
@@ -237,7 +283,15 @@ class BookRepository(
         return bookmark
     }
 
-    suspend fun deleteBookmark(bookmarkId: String) = bookmarkDao.deleteBookmark(bookmarkId)
+    suspend fun deleteBookmark(bookmarkId: String) {
+        try {
+            bookmarkDao.deleteBookmark(bookmarkId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "deleteBookmark failed for $bookmarkId", e)
+        }
+    }
 
     // -- History -----------------------------------------------------------
 
@@ -246,24 +300,57 @@ class BookRepository(
 
     /**
      * Record a reading position. One row per (book, chapter), updated in
-     * place; pruned to the 6 most recent entries (spec §3.4).
+     * place; pruned to the 6 most recent entries (spec §3.4). A failed
+     * history write must never interrupt reading.
      */
     suspend fun recordHistory(bookId: String, chapterIndex: Int, paraIndex: Int) {
-        historyDao.upsert(
-            HistoryEntity(bookId, chapterIndex, paraIndex, System.currentTimeMillis()),
-        )
-        historyDao.pruneToSix()
+        try {
+            historyDao.upsert(
+                HistoryEntity(
+                    bookId,
+                    chapterIndex.coerceAtLeast(0),
+                    paraIndex.coerceAtLeast(0),
+                    System.currentTimeMillis(),
+                ),
+            )
+            historyDao.pruneToSix()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "recordHistory failed for $bookId", e)
+        }
     }
 
     // -- Progress ----------------------------------------------------------
 
     suspend fun saveProgress(bookId: String, chapterIndex: Int, paraIndex: Int, unitIndex: Int) {
-        progressDao.saveProgress(
-            ProgressEntity(bookId, chapterIndex, paraIndex, unitIndex, System.currentTimeMillis()),
-        )
+        try {
+            progressDao.saveProgress(
+                ProgressEntity(
+                    bookId,
+                    chapterIndex.coerceAtLeast(0),
+                    paraIndex.coerceAtLeast(0),
+                    unitIndex.coerceAtLeast(0),
+                    System.currentTimeMillis(),
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "saveProgress failed for $bookId", e)
+        }
     }
 
-    suspend fun getProgress(bookId: String): ProgressEntity? = progressDao.getProgress(bookId)
+    suspend fun getProgress(bookId: String): ProgressEntity? {
+        return try {
+            progressDao.getProgress(bookId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "getProgress failed for $bookId", e)
+            null
+        }
+    }
 
     fun observeProgress(bookId: String): Flow<ProgressEntity?> = progressDao.observeProgress(bookId)
 
@@ -273,7 +360,14 @@ class BookRepository(
     suspend fun seedSampleBookIfNeeded(assetJson: String?): Boolean {
         if (countBooks() > 0) return false
         if (assetJson.isNullOrBlank()) return false
-        return SampleBookSeeder.seed(db, assetJson)
+        return try {
+            SampleBookSeeder.seed(db, assetJson)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Sample-book seeding failed", e)
+            false
+        }
     }
 
     // -- UI mapping (persistence handoff) ----------------------------------
@@ -298,8 +392,13 @@ class BookRepository(
      * - End-card copy: the dedicated heading / next line stored on the
      *   chapter (sample book, from the asset) win; when absent (imported
      *   books, metadata-only chapters) the heading falls back to the UI's
-     *   generic strings and the next line is derived as
-     *   "下一章：<shortZh> <titleZh>" from the next chapter with content.
+     *   generic strings and the next line is derived from the next chapter
+     *   with content — the next chapter's title, exactly once (see
+     *   [nextLineZh]/[nextLineEn]; the old derivation concatenated
+     *   short + title, which are the same string for imported books and
+     *   printed the title twice). A stored next line is also passed
+     *   through [dedupeDoubledTitle] so a doubled title already in the
+     *   database cannot reach the end card either.
      * - A review node's flow/para indices are resolved from its blockId
      *   against the chapter's mapped blocks; a missing block falls back
      *   to flow 0 / para null (same fallback as the asset loader).
@@ -337,10 +436,10 @@ class BookRepository(
                 nodes = nodesByChapter[position],
                 endCardHeadingZh = ch.endCardHeadingZh,
                 endCardHeadingEn = ch.endCardHeadingEn,
-                endCardNextLineZh = ch.endCardNextLineZh
-                    ?: nextWithContent?.let { "下一章：${it.shortZh} ${it.titleZh}" },
-                endCardNextLineEn = ch.endCardNextLineEn
-                    ?: nextWithContent?.let { "Next: ${it.shortEn} · ${it.titleEn}" },
+                endCardNextLineZh = ch.endCardNextLineZh?.let { dedupeDoubledTitle(it) }
+                    ?: nextWithContent?.let { nextLineZh(it) },
+                endCardNextLineEn = ch.endCardNextLineEn?.let { dedupeDoubledTitle(it) }
+                    ?: nextWithContent?.let { nextLineEn(it) },
             )
         }
         return Book(
@@ -410,5 +509,69 @@ class BookRepository(
                 null -> 0
             },
         )
+    }
+
+    /**
+     * Derived end-card next line, Chinese.
+     *
+     * ROOT CAUSE of the duplicated end-card title (acceptance screenshot:
+     * "下一章：1.2 为什么要拍这支片子 1.2 为什么要拍这支片子"): the old
+     * derivation was `"下一章：${shortZh} ${titleZh}"`, but short and title
+     * are the SAME string for every chapter this path can produce — for
+     * imported books the splitter copies the heading into both fields,
+     * and for the sample book the seeder copied titleZh into shortZh.
+     * Concatenating them printed the title twice. The short form is now
+     * used only when it actually adds something the title does not
+     * already say (and a short form that is a prefix of the title, e.g.
+     * "第三章" vs "第三章 认识世界和改造世界", also collapses to the title).
+     */
+    private fun nextLineZh(next: ChapterEntity): String {
+        val short = next.shortZh.trim()
+        val title = next.titleZh.trim()
+        val label = when {
+            short.isEmpty() || short == title -> title
+            title.startsWith(short) -> title
+            else -> "$short $title"
+        }
+        return "下一章：$label"
+    }
+
+    /** Derived end-card next line, English — same dedupe as [nextLineZh]. */
+    private fun nextLineEn(next: ChapterEntity): String {
+        val short = next.shortEn.trim()
+        val title = next.titleEn.trim()
+        val label = when {
+            short.isEmpty() || short == title -> title
+            title.startsWith(short) -> title
+            else -> "$short · $title"
+        }
+        return "Next: $label"
+    }
+
+    /**
+     * Collapse a title printed twice in a row inside a stored end-card
+     * line ("下一章：A A" / "Next: A · A" → "下一章：A" / "Next: A").
+     * Only fires on an exact immediate repeat of the same segment, so
+     * legitimate lines (e.g. the sample ch. 2 line
+     * "下一章：第三章 认识世界和改造世界 · 7 段预览节选") pass through
+     * untouched. Belt-and-braces for rows already seeded with a doubled
+     * line — the derivation fix above stops new ones from being created.
+     */
+    private fun dedupeDoubledTitle(line: String): String {
+        val trimmed = line.trim()
+        val match = DOUBLED_TITLE_REGEX.matchEntire(trimmed) ?: return trimmed
+        return (match.groupValues[1] + match.groupValues[2]).trim()
+    }
+
+    companion object {
+        private const val TAG = "BookRepository"
+
+        /**
+         * Optional "下一章："/"Next: " prefix, then a segment repeated
+         * once, separated by a space or " · ". Group 1 = prefix (may be
+         * empty), group 2 = the title printed once.
+         */
+        private val DOUBLED_TITLE_REGEX =
+            Regex("""^(.*?(?:：|:)\s*)?(.+?)(?:\s+·\s+|\s+)\2$""")
     }
 }

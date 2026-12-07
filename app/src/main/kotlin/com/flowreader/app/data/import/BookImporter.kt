@@ -14,8 +14,13 @@ import kotlinx.coroutines.withContext
  * persist + set active book.
  *
  * Entry points (UI layer): Home card 导入文档, bottom-tab 导入. The picker is
- * `ActivityResultContracts.GetContent()` — see the wiring snippet at the
- * bottom of this file; this class intentionally does NOT touch any ui/ file.
+ * the standard SAF `ActivityResultContracts.OpenDocument()` with
+ * [IMPORT_MIME_TYPES] (`.txt` / `.md` / `.docx`) — the system picker, so the
+ * user can browse and pick a file from anywhere (Downloads, Documents, cloud
+ * drives, …). There is no allow-list and no "trusted files" restriction:
+ * any file the picker shows can be picked, and this class validates it by
+ * extension (falling back to the provider-reported MIME type) and reports a
+ * clear reason when it cannot be imported.
  *
  * Supported types: `.txt`, `.md`, `.docx`. A `.doc` (OLE2, not ZIP) is
  * rejected as unsupported; a password-protected or damaged `.docx` fails
@@ -33,6 +38,11 @@ class BookImporter(
     enum class ImportFailure(val messageZh: String, val messageEn: String) {
         EMPTY("该文件里没有文本", "The file contains no text"),
         UNSUPPORTED_TYPE("只支持 TXT / MD / DOCX 文件", "Only TXT / MD / DOCX files are supported"),
+        /** Old OLE2 `.doc` (Word 97–2003) — not a ZIP, so the DOCX parser cannot read it. */
+        DOC_LEGACY(
+            "不支持旧版 .doc 文件 · 请在 Word / WPS 中另存为 .docx 后再导入",
+            "Legacy .doc files are not supported — re-save as .docx in Word / WPS and try again",
+        ),
         DOCX_UNPARSEABLE(
             "导入失败：DOCX 文件无法解析（可能已损坏）",
             "Import failed: the DOCX file could not be parsed (it may be damaged)",
@@ -73,7 +83,9 @@ class BookImporter(
     suspend fun importDocument(uri: Uri): ImportResult = withContext(Dispatchers.IO) {
         val displayName = resolveDisplayName(uri)
         val extension = displayName?.substringAfterLast('.', "")?.lowercase().orEmpty()
-        val mimeType = context.contentResolver.getType(uri).orEmpty()
+        // getType() can throw (e.g. SecurityException when the SAF grant
+        // was revoked); a missing MIME type just falls back to the extension.
+        val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
         val title = displayName?.substringBeforeLast('.')?.ifEmpty { null }
             ?: "Imported book"
 
@@ -90,7 +102,7 @@ class BookImporter(
                         val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
                         PlainTextParser.parseReader(title, reader)
                     }
-                    extension == "doc" -> throw ImportException(ImportFailure.UNSUPPORTED_TYPE)
+                    extension == "doc" -> throw ImportException(ImportFailure.DOC_LEGACY)
                     else -> throw ImportException(ImportFailure.UNSUPPORTED_TYPE)
                 }
             } ?: throw ImportException(ImportFailure.IO_ERROR)
@@ -134,16 +146,21 @@ class BookImporter(
 }
 
 /**
- * WIRING (for the Home screen's 导入文档 action — do NOT copy this into a
- * ui/ file from here; the UI agent wires it):
+ * WIRING (for the Home screen's 导入文档 action — already live in
+ * HomeScreen.kt; this class intentionally does NOT touch any ui/ file):
  *
  * ```kotlin
  * // In HomeScreen (or HomeViewModel's host composable):
  * val context = LocalContext.current
  * val importer = (context.applicationContext as FlowReaderApp).container.bookImporter
  * val scope = rememberCoroutineScope()
+ * // Standard SAF picker — the system file browser (Downloads, Documents,
+ * // cloud drives, …). No allow-list, no "trusted files" restriction: the
+ * // MIME filter only decides which files the picker *shows*; anything
+ * // picked is validated by [BookImporter.importDocument] (extension first,
+ * // provider MIME type as fallback) with a clear failure reason.
  * val importLauncher = rememberLauncherForActivityResult(
- *     ActivityResultContracts.GetContent(),
+ *     ActivityResultContracts.OpenDocument(),
  * ) { uri ->
  *     if (uri == null) return@rememberLauncherForActivityResult
  *     scope.launch {
@@ -157,19 +174,13 @@ class BookImporter(
  *         }
  *     }
  * }
- * // Home card + bottom-tab 导入 both call (the stock GetContent contract
- * // takes a single MIME type, so pass the wildcard and let the importer
- * // reject unsupported types — or use OpenDocument, see below):
- * importLauncher.launch("*" + "/" + "*")
- * // To filter to the three supported types instead, use
- * // ActivityResultContracts.OpenDocument() with
- * // BookImporter.IMPORT_MIME_TYPES:
- * //   rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { ... }
- * //   importLauncher.launch(BookImporter.IMPORT_MIME_TYPES)
+ * // Home card + bottom-tab 导入 both call:
+ * importLauncher.launch(BookImporter.IMPORT_MIME_TYPES)
  * ```
  *
- * Note: `GetContent()` takes a single MIME type; to filter to the three
- * supported types, prefer `OpenDocument()` with [BookImporter.IMPORT_MIME_TYPES].
- * Either contract returns a `Uri` this class consumes.
+ * `OpenDocument()` (not `GetContent()`) is what lets the user freely
+ * browse every provider: `GetContent()` takes a single MIME type and on
+ * some devices opens a narrowed view. Either contract returns a `Uri`
+ * this class consumes.
  */
 object ImportWiringDoc
