@@ -182,6 +182,62 @@ class EngineDownloader private constructor(appContext: Context) {
     fun engineDir(engine: EngineId): File = File(modelsDir, engine.dirName).apply { mkdirs() }
 
     /** True when every file of [engine] exists on disk with the exact expected size. */
+    /** APK 内置模型（随包发布，国内离线可用）。目前仅中文 Piper 内置。 */
+    private fun bundledAssetDir(engine: EngineId): String? = when (engine) {
+        EngineId.PIPER_ZH -> "piper"
+        EngineId.KOKORO_EN -> null
+    }
+
+    /** assets 里是否带有该引擎的模型文件（轻量检查：可打开即可；严格大小在复制时校验）。 */
+    fun hasBundledAssets(engine: EngineId): Boolean {
+        val dir = bundledAssetDir(engine) ?: return false
+        val files = filesFor(engine)
+        return files.all { f ->
+            runCatching { appContext.assets.open("$dir/${f.fileName}").use { it.read() }; true }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * 将 APK 内置模型复制到 filesDir（ONNX Runtime 需要真实文件路径）。
+     * 已存在且大小正确则跳过；复制采用 .tmp 后原子替换。
+     */
+    fun ensureBundledModelReady(engine: EngineId): Boolean {
+        val dirName = bundledAssetDir(engine) ?: return false
+        val dir = engineDir(engine)
+        val files = filesFor(engine)
+        val alreadyOk = files.all { f ->
+            val target = File(dir, f.fileName)
+            target.exists() && target.length() == f.expectedSizeBytes
+        }
+        if (alreadyOk) return true
+        if (!hasBundledAssets(engine)) return false
+        return runCatching {
+            for (f in files) {
+                val target = File(dir, f.fileName)
+                if (target.exists() && target.length() == f.expectedSizeBytes) continue
+                val tmp = File(dir, f.fileName + ".bundled.tmp")
+                appContext.assets.open("$dirName/${f.fileName}").use { input ->
+                    tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+                }
+                if (tmp.length() != f.expectedSizeBytes) {
+                    tmp.delete()
+                    error("bundled size mismatch: ${f.fileName} ${tmp.length()} != ${f.expectedSizeBytes}")
+                }
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            }
+            val ok = files.all { f -> File(dir, f.fileName).length() == f.expectedSizeBytes }
+            if (ok) {
+                setState(engine, DownloadState.Downloaded(NeuralVoices.totalBytes(files)))
+                persistStates()
+                Log.i(TAG, "$engine bundled model ready")
+            }
+            ok
+        }.onFailure { Log.w(TAG, "ensureBundledModelReady failed for $engine", it) }.getOrDefault(false)
+    }
+
     fun isDownloaded(engine: EngineId): Boolean = _states.value[engine] is DownloadState.Downloaded
 
     /** Verified model files on disk (empty unless the engine is downloaded). */
@@ -566,7 +622,7 @@ class EngineDownloader private constructor(appContext: Context) {
             }
             when {
                 onDisk -> DownloadState.Downloaded(NeuralVoices.totalBytes(files))
-                hasBundledAssets(engine) -> DownloadState.Verifying // copying bundled model to filesDir
+                hasBundledAssets(engine) -> DownloadState.Downloaded(NeuralVoices.totalBytes(files)) // bundled in APK: ready (copy happens in init)
                 saved?.optString(engine.name) == "failed" ->
                     DownloadState.Failed("上次下载未完成 · 请重试")
                 else -> DownloadState.NotDownloaded
