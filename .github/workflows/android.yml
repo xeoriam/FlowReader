@@ -27,6 +27,24 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Bundle Chinese Piper TTS model (offline CN)
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets/piper
+          base_mirror="https://hf-mirror.com/rhasspy/piper-voices/resolve/main/zh/zh_CN/huayan/medium"
+          base_official="https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/huayan/medium"
+          download() {
+            local name="$1" size="$2"
+            local out="app/src/main/assets/piper/$name"
+            if [ -f "$out" ] && [ "$(stat -c%s "$out")" = "$size" ]; then echo "cached $name"; return 0; fi
+            curl -fL --retry 3 --retry-delay 5 -o "$out" "$base_mirror/$name" || curl -fL --retry 3 --retry-delay 5 -o "$out" "$base_official/$name"
+            actual=$(stat -c%s "$out")
+            echo "$name size=$actual expected=$size"
+            [ "$actual" = "$size" ]
+          }
+          download "zh_CN-huayan-medium.onnx" "63201294"
+          download "zh_CN-huayan-medium.onnx.json" "4822"
+
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
 

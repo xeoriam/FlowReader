@@ -388,7 +388,16 @@ class ReaderTts(context: Context) {
                 return true
             }
         }
-        // System path below — only reached when neural did not speak.
+        // System path below: only reached when neural did not speak.
+        // v1.3: 如果用户选的是内置引擎但模型未就绪，明确提示真实原因，不要误报成系统TTS失败。
+        if (AppState.engine.value == "builtin" && !neuralEngine.neuralReady(language)) {
+            val reason = neuralEngine.neuralUnavailableReason(language) ?: "内置语音模型未就绪"
+            _lastError.value = reason
+            _diagnostics.value = reason
+            Log.w(TAG, "builtin neural not ready: $reason")
+            listener?.onError(reason)
+            return false
+        }
         if (_status.value is EngineStatus.Error) {
             // Init failed (e.g. OPPO code -1: no engine installed or
             // disabled). Never queue: it can never replay. Report

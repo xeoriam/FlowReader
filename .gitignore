@@ -15,3 +15,7 @@
 .cxx
 local.properties
 app/build/
+
+# Bundled TTS model (downloaded in CI, do not commit)
+app/src/main/assets/piper/*.onnx
+app/src/main/assets/piper/*.onnx.json

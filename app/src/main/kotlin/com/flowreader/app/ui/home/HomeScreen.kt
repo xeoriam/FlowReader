@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.flowreader.app.CrashContext
+import com.flowreader.app.CrashLog
 import com.flowreader.app.FlowReaderApp
 import com.flowreader.app.R
 import com.flowreader.app.audio.SplashAudio
@@ -184,7 +185,23 @@ fun HomeScreen(
                     Text("F", fontSize = 15.sp, fontWeight = FontWeight.W900, color = Color.White)
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+            val crashLogAvailable = remember { CrashLog.hasLogs(context) }
+            if (crashLogAvailable) {
+                Text(
+                    text = if (lang == "en") "Export crash log" else "导出崩溃日志",
+                    fontSize = 11.sp,
+                    color = Ink3,
+                    modifier = Modifier
+                        .padding(bottom = 6.dp)
+                        .clickable {
+                            runCatching {
+                                CrashLog.shareIntent(context)?.let { intent -> intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK); context.startActivity(intent) }
+                            }
+                        },
+                )
+            }
+            Spacer(Modifier.height(4.dp))
             // Hero card — v1.2 #3: everything here comes from the ACTUAL
             // current book (AppState.book). The old code rendered the
             // hardcoded sample-book strings (hero.title / hero.sub /

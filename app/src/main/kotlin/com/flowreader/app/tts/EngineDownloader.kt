@@ -127,6 +127,13 @@ class EngineDownloader private constructor(appContext: Context) {
     /** Live download state per engine — collect this in the Voice panel. */
     val states: StateFlow<Map<EngineId, DownloadState>> = _states.asStateFlow()
 
+    init {
+        // Pre-copy bundled APK assets to filesDir in background (offline CN ready).
+        scope.launch {
+            EngineId.entries.forEach { engine -> runCatching { ensureBundledModelReady(engine) } }
+        }
+    }
+
     /** In-flight connections per engine, so Cancel/Delete can unblock a stuck read immediately. */
     private val activeConnections = mutableMapOf<EngineId, HttpURLConnection>()
     private val connectionsLock = Any()
@@ -192,6 +199,8 @@ class EngineDownloader private constructor(appContext: Context) {
         if (_states.value[engine]?.isActive() == true) return
         val previous = jobs[engine]
         jobs[engine] = scope.launch {
+            // 内置模型（APK 自带）优先：复制到 filesDir 后直接可用，无需联网。
+            if (ensureBundledModelReady(engine)) return@launch
             // Unblock a previous attempt stuck in connect()/read() first —
             // coroutine cancellation alone cannot interrupt blocking IO.
             disconnectActive(engine)
@@ -304,9 +313,10 @@ class EngineDownloader private constructor(appContext: Context) {
         dir: File,
         onProgress: (Long) -> Unit,
     ) {
+        // 国内优先：hf-mirror 在前，官方 HuggingFace 兜底。
         val sources = listOf(
+            "hf-mirror.com" to mirrorUrlFor(file.url),
             "HuggingFace" to file.url,
-            "备用镜像 hf-mirror.com" to mirrorUrlFor(file.url),
         )
         var lastError: IOException? = null
         for ((sourceLabel, url) in sources) {
@@ -556,6 +566,7 @@ class EngineDownloader private constructor(appContext: Context) {
             }
             when {
                 onDisk -> DownloadState.Downloaded(NeuralVoices.totalBytes(files))
+                hasBundledAssets(engine) -> DownloadState.Verifying // copying bundled model to filesDir
                 saved?.optString(engine.name) == "failed" ->
                     DownloadState.Failed("上次下载未完成 · 请重试")
                 else -> DownloadState.NotDownloaded

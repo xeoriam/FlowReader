@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,9 +66,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import kotlin.math.abs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -221,14 +226,38 @@ private fun NormalReader(
     val nodes = nodesMap[chapter.id].orEmpty().filter { !it.deleted }
     val totalParas = chapter.paraCount
 
-    // Scroll to the current paragraph when it changes (item index = 3 + flowIndex).
+    // v1.3: 平滑滚动跟随 —— 段落切换时把目标段落放到视口中间偏上（约 38%），
+    // 段内 unit 推进时只做小步平移，保证 focus 浮块始终落在中间舒适区，不跳到顶部。
+    var listTopInRoot by remember { mutableFloatStateOf(0f) }
+    var listHeightPx by remember { mutableFloatStateOf(0f) }
+    var focusCenterInRoot by remember { mutableStateOf<Float?>(null) }
+
+    fun targetCenterY(): Float = listTopInRoot + listHeightPx * 0.38f
+
+    // 切段 / 点段落跳转：先把段落 item 滚到视口中间附近（避免顶对齐“跳一页”）。
     LaunchedEffect(state.paraIndex) {
+        focusCenterInRoot = null
         val flow = chapter.paragraphs.getOrNull(state.paraIndex)?.flowIndex ?: 0
-        listState.animateScrollToItem((3 + flow).coerceAtLeast(0))
+        val targetIndex = (3 + flow).coerceAtLeast(0)
+        val offset = (listHeightPx * 0.35f).toInt().coerceAtLeast(0)
+        runCatching { listState.animateScrollToItem(targetIndex, scrollOffset = offset) }
     }
+    // 来自 ViewModel 的显式滚动（节点跳转等）。
     LaunchedEffect(Unit) {
         viewModel.scrollToFlow.collect { flow ->
-            listState.animateScrollToItem((3 + flow).coerceAtLeast(0))
+            val offset = (listHeightPx * 0.35f).toInt().coerceAtLeast(0)
+            runCatching { listState.animateScrollToItem((3 + flow).coerceAtLeast(0), scrollOffset = offset) }
+        }
+    }
+    // 段内 unit 推进：focus 浮块偏离中间舒适区时，小步平移跟随（不跳跃）。
+    LaunchedEffect(state.paraIndex, state.unitIndex, focusCenterInRoot) {
+        val center = focusCenterInRoot ?: return@LaunchedEffect
+        if (listHeightPx <= 0f) return@LaunchedEffect
+        val target = targetCenterY()
+        val delta = center - target
+        val comfort = listHeightPx * 0.10f
+        if (abs(delta) > comfort) {
+            runCatching { listState.animateScrollBy(delta) }
         }
     }
 
@@ -242,7 +271,14 @@ private fun NormalReader(
                 onBack()
             },
         )
-        Box(Modifier.weight(1f)) {
+        Box(
+            Modifier
+                .weight(1f)
+                .onGloballyPositioned {
+                    listTopInRoot = it.positionInRoot().y
+                    listHeightPx = it.size.height.toFloat()
+                },
+        ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -292,6 +328,9 @@ private fun NormalReader(
                                 ink = colors.onBackground,
                                 onUnitTap = { u -> viewModel.jumpToUnit(block.paraIndex, u) },
                                 onParaTap = { viewModel.jumpToPara(block.paraIndex) },
+                                onFocusUnitPositioned = { centerY ->
+                                    if (isCurrent) focusCenterInRoot = centerY
+                                },
                             )
                         }
                         is ContentBlock.Chart -> ChartBlockView(block = block, lang = lang)
@@ -468,6 +507,7 @@ private fun ReaderTopBar(
 // Paragraph (flowing text + focus marker)
 // ---------------------------------------------------------------------------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ParagraphItem(
     block: ContentBlock.Paragraph,
@@ -480,15 +520,12 @@ private fun ParagraphItem(
     ink: Color,
     onUnitTap: (Int) -> Unit,
     onParaTap: () -> Unit,
+    onFocusUnitPositioned: (Float) -> Unit = {},
 ) {
     val alpha = when {
         isCurrent -> 1f
         isSeen -> 0.48f
         else -> 0.22f
-    }
-    val density = LocalDensity.current
-    val annotated = remember(block.text, units, currentUnit, isCurrent, ink) {
-        buildAnnotatedString(block.text, units, block.keyPhrases, currentUnit, isCurrent, ink)
     }
     Column(
         modifier = Modifier
@@ -514,67 +551,51 @@ private fun ParagraphItem(
                 fontFamily = fontFamily, color = ink,
             )
         } else {
-            ClickableText(
-                text = annotated,
-                style = androidx.compose.ui.text.TextStyle(
-                    fontSize = fontSize.sp,
-                    lineHeight = (fontSize * 1.95f).sp,
-                    fontFamily = fontFamily,
-                    color = ink,
-                ),
-                onClick = { offset ->
-                    annotated.getStringAnnotations("unit", offset, offset).firstOrNull()?.let {
-                        onUnitTap(it.item.toInt())
-                    } ?: onParaTap()
-                },
-            )
+            // v1.3: per-unit 渲染（竖版/普通模式统一）——当前 unit 用圆角胶囊背景，
+            // 和极简模式一致的圆润感；每个 unit padding 一致，避免切换时布局抖动。
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                units.forEachIndexed { ui, unit ->
+                    val isFocus = isCurrent && ui == currentUnit
+                    val isPast = isCurrent && ui < currentUnit
+                    val keyHit = block.keyPhrases.any { phrase -> phrase.contains(unit.text.trim()) && unit.text.trim().isNotEmpty() }
+                    val textColor = when {
+                        isFocus -> Color.White
+                        isPast -> Ink3
+                        else -> ink
+                    }
+                    val bg = if (isFocus) OrangeAccent else Color.Transparent
+                    val shape = RoundedCornerShape(999.dp)
+                    Text(
+                        text = unit.text,
+                        fontSize = fontSize.sp,
+                        lineHeight = (fontSize * 1.95f).sp,
+                        fontFamily = fontFamily,
+                        fontWeight = if (isFocus || keyHit) FontWeight.W800 else FontWeight.Normal,
+                        color = textColor,
+                        textDecoration = if (keyHit && !isFocus) TextDecoration.Underline else TextDecoration.None,
+                        modifier = Modifier
+                            .then(
+                                if (isFocus) Modifier
+                                    .clip(shape)
+                                    .background(bg)
+                                    .onGloballyPositioned { coords ->
+                                        val pos = coords.positionInRoot()
+                                        onFocusUnitPositioned(pos.y + coords.size.height / 2f)
+                                    }
+                                else Modifier
+                            )
+                            .padding(horizontal = 4.dp, vertical = 3.dp)
+                            .clickable { onUnitTap(ui) },
+                    )
+                }
+            }
         }
     }
     Spacer(Modifier.height(20.dp))
-}
-
-private fun buildAnnotatedString(
-    text: String,
-    units: List<FocusUnit>,
-    keyPhrases: List<String>,
-    currentUnit: Int,
-    isCurrent: Boolean,
-    ink: Color,
-): AnnotatedString {
-    return buildAnnotatedString {
-        append(text)
-        // Key phrases first (bold + 2dp accent underline, 4dp offset):
-        // focus styles are applied after, so the focus unit wins where they overlap.
-        for (phrase in keyPhrases) {
-            var from = 0
-            while (true) {
-                val at = text.indexOf(phrase, from)
-                if (at < 0) break
-                addStyle(
-                    SpanStyle(
-                        fontWeight = FontWeight.W700,
-                        textDecoration = TextDecoration.Underline,
-                        color = ink,
-                    ),
-                    at, at + phrase.length,
-                )
-                from = at + phrase.length
-            }
-        }
-        units.forEachIndexed { ui, unit ->
-            val start = unit.offset
-            val end = (unit.offset + unit.text.length).coerceAtMost(text.length)
-            addStringAnnotation("unit", ui.toString(), start, end)
-            val style = when {
-                isCurrent && ui == currentUnit -> SpanStyle(
-                    background = OrangeAccent, color = Color.White, fontWeight = FontWeight.W800,
-                )
-                isCurrent && ui < currentUnit -> SpanStyle(color = Ink3)
-                else -> SpanStyle(color = ink)
-            }
-            addStyle(style, start, end)
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
