@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Round adaptive launcher icon: same pixel-kitten art on soft orange. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/orange_accent" />
+    <foreground android:drawable="@drawable/splash_cat" />
+</adaptive-icon>

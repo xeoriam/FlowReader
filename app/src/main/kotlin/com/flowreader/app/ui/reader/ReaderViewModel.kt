@@ -1,0 +1,464 @@
+package com.flowreader.app.ui.reader
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.flowreader.app.data.model.Chapter
+import com.flowreader.app.data.model.SleepMode
+import com.flowreader.app.data.model.minutes
+import com.flowreader.app.service.PlaybackControlListener
+import com.flowreader.app.ui.AppState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+enum class ReaderPanel { NONE, SOUND, VOICE, FONT, SLEEP, NODES }
+
+/** Which panel (if any) a Home shortcut asked the Reader to open with. */
+enum class OpenPanel { NONE, SOUND, VOICE, FONT, SLEEP, NODES }
+
+data class ReaderState(
+    val chapterNumber: Int = 2,
+    val chapterIndex: Int = 1, // index into book.chapters
+    val paraIndex: Int = 0,
+    val unitIndex: Int = 0,
+    val playing: Boolean = false,
+    val panel: ReaderPanel = ReaderPanel.NONE,
+    val minimal: Boolean = false,
+    val ballHidden: Boolean = false,
+    val countdown: Int = 0, // 0 = inactive, else seconds remaining
+    val chapterEnded: Boolean = false,
+    val sleepFired: Boolean = false,
+    /** Tokenised focus units per paragraph (paragraphs only). */
+    val units: List<List<FocusUnit>> = emptyList(),
+)
+
+/**
+ * Reader engine — ARCHITECTURE.md §3.
+ *
+ * - paraDuration = max(2200, chars×95)/speed; unitMs = max(28, paraDuration/units)
+ * - Focus marker: strictly one English word / 1–2 Chinese chars at a time
+ *   (Tokenizer longest-match rule). No TTS dependency for the visual
+ *   follow-along; TTS audio is wired by the voice agent, which can collect
+ *   [speakRequest] (one paragraph text per advance while ttsOn) and drive
+ *   focus from onRangeStart via [syncFocusToChar].
+ * - Tap a paragraph / single word jumps and restarts from there.
+ * - Chapter auto-advance: 3 s cancellable countdown; end-of-book card on
+ *   the last chapter.
+ */
+class ReaderViewModel : ViewModel(), PlaybackControlListener {
+
+    private val _state = MutableStateFlow(ReaderState())
+    val state: StateFlow<ReaderState> = _state.asStateFlow()
+
+    /** Paragraph text to speak (voice agent collects); emitted when a paragraph starts while ttsOn. */
+    private val _speakRequest = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val speakRequest: SharedFlow<String> = _speakRequest.asSharedFlow()
+
+    /** Scroll requests: paragraph index to bring into view (normal mode). */
+    private val _scrollToPara = MutableSharedFlow<Int>(extraBufferCapacity = 1)
+    val scrollToPara: SharedFlow<Int> = _scrollToPara.asSharedFlow()
+
+    /** Scroll requests: flow index (incl. charts) for node-rail jumps. */
+    private val _scrollToFlow = MutableSharedFlow<Int>(extraBufferCapacity = 1)
+    val scrollToFlow: SharedFlow<Int> = _scrollToFlow.asSharedFlow()
+
+    private var focusJob: Job? = null
+    private var countdownJob: Job? = null
+    private var sleepJob: Job? = null
+    private var chapter: Chapter? = null
+    private var speakSeq = 0
+
+    init {
+        viewModelScope.launch {
+            AppState.book.collect { book ->
+                val b = book ?: return@collect
+                if (chapter == null) {
+                    val target = b.chapters.firstOrNull { it.number == 2 } ?: b.chapters.firstOrNull { it.hasSampleContent }
+                    if (target != null) loadChapter(target, play = false, silent = true)
+                }
+            }
+        }
+        startSleepTicker()
+    }
+
+    // ---------- chapter ----------
+
+    fun chapter(): Chapter? = chapter
+
+    fun loadChapterByNumber(number: Int, para: Int = 0, play: Boolean = false, silent: Boolean = false, openPanel: OpenPanel = OpenPanel.NONE, minimal: Boolean = false) {
+        val book = AppState.book.value ?: return
+        // Redirect rows: chapters without sample content open their preview neighbour.
+        val target = book.chapters.firstOrNull { it.number == number && it.hasSampleContent }
+            ?: book.chapters.firstOrNull { it.number == number }
+            ?: return
+        val resolved = if (target.hasSampleContent) target else {
+            if (number < 2) book.chapters.firstOrNull { it.number == 2 } ?: target
+            else book.chapters.firstOrNull { it.number == 3 } ?: target
+        }
+        loadChapter(resolved, para = para, play = play, silent = silent)
+        _state.value = _state.value.copy(
+            panel = when (openPanel) {
+                OpenPanel.SOUND -> ReaderPanel.SOUND
+                OpenPanel.VOICE -> ReaderPanel.VOICE
+                OpenPanel.FONT -> ReaderPanel.FONT
+                OpenPanel.SLEEP -> ReaderPanel.SLEEP
+                OpenPanel.NODES -> ReaderPanel.NODES
+                OpenPanel.NONE -> _state.value.panel
+            },
+            minimal = minimal,
+        )
+    }
+
+    private fun loadChapter(ch: Chapter, para: Int = 0, play: Boolean = false, silent: Boolean = false) {
+        stopFocus()
+        stopCountdown()
+        chapter = ch
+        val units = ch.paragraphs.map { Tokenizer.tokenize(it.text) }
+        val startPara = para.coerceIn(0, maxOf(0, ch.paraCount - 1))
+        _state.value = _state.value.copy(
+            chapterNumber = ch.number,
+            chapterIndex = ch.index,
+            paraIndex = startPara,
+            unitIndex = 0,
+            playing = play,
+            units = units,
+            countdown = 0,
+            chapterEnded = false,
+            sleepFired = false,
+        )
+        AppState.recordHistory(ch.bookId, ch.index, startPara)
+        if (!silent) {
+            val lang = AppState.language.value
+            AppState.showToast(
+                com.flowreader.app.ui.I18n.t("toast.reading", lang, if (lang == "en") ch.titleEn else ch.titleZh),
+            )
+        }
+        _scrollToPara.tryEmit(startPara)
+        if (play) {
+            maybeSpeak()
+            startFocus()
+        }
+    }
+
+    fun nextChapter(play: Boolean = true) {
+        val book = AppState.book.value ?: return
+        val cur = chapter ?: return
+        val next = book.chapters.firstOrNull { it.number == cur.number + 1 && it.hasSampleContent } ?: return
+        loadChapter(next, play = play)
+    }
+
+    fun hasNextChapter(): Boolean {
+        val book = AppState.book.value ?: return false
+        val cur = chapter ?: return false
+        return book.chapters.any { it.number == cur.number + 1 && it.hasSampleContent }
+    }
+
+    fun isLastChapter(): Boolean = !hasNextChapter()
+
+    fun rereadChapter() {
+        val ch = chapter ?: return
+        loadChapter(ch, play = _state.value.playing, silent = true)
+        AppState.toast("toast.reread")
+    }
+
+    // ---------- playback ----------
+
+    fun togglePlay() {
+        if (_state.value.playing) pause() else play()
+    }
+
+    fun play() {
+        if (_state.value.chapterEnded) {
+            // Resume from the end card: restart the chapter.
+            rereadChapter()
+            return
+        }
+        _state.value = _state.value.copy(playing = true)
+        maybeSpeak()
+        startFocus()
+    }
+
+    fun pause() {
+        speakSeq++ // invalidates in-flight TTS callbacks
+        stopFocus()
+        _state.value = _state.value.copy(playing = false)
+    }
+
+    /** Jump to a paragraph (unit 0) and, if playing, restart from there. */
+    fun jumpToPara(para: Int) {
+        val ch = chapter ?: return
+        val p = para.coerceIn(0, ch.paraCount - 1)
+        stopFocus()
+        _state.value = _state.value.copy(paraIndex = p, unitIndex = 0, chapterEnded = false)
+        AppState.recordHistory(ch.bookId, ch.index, p)
+        _scrollToPara.tryEmit(p)
+        if (_state.value.playing) {
+            maybeSpeak()
+            startFocus()
+        }
+    }
+
+    /** Jump to an exact focus unit (tap a single word). */
+    fun jumpToUnit(para: Int, unit: Int) {
+        val ch = chapter ?: return
+        val p = para.coerceIn(0, ch.paraCount - 1)
+        val u = unit.coerceIn(0, maxOf(0, (_state.value.units.getOrNull(p)?.size ?: 1) - 1))
+        stopFocus()
+        _state.value = _state.value.copy(paraIndex = p, unitIndex = u, chapterEnded = false)
+        AppState.recordHistory(ch.bookId, ch.index, p, u)
+        _scrollToPara.tryEmit(p)
+        if (_state.value.playing) {
+            maybeSpeak()
+            startFocus()
+        }
+    }
+
+    /** TTS agent: move focus one unit at a time toward the char offset reported by onRangeStart. */
+    fun syncFocusToChar(charIndex: Int) {
+        val s = _state.value
+        val units = s.units.getOrNull(s.paraIndex) ?: return
+        val target = units.indexOfLast { it.offset <= charIndex }.coerceAtLeast(0)
+        if (target > s.unitIndex) _state.value = s.copy(unitIndex = target)
+    }
+
+    // ---- PlaybackControlListener (item 6, lock-screen / headphone remote) ----
+    // Idempotent per the interface contract: a duplicate call is a no-op
+    // when the state already matches.
+
+    override fun onPlayRequested() {
+        if (!_state.value.playing) play()
+    }
+
+    override fun onPauseRequested() {
+        if (_state.value.playing) pause()
+    }
+
+    override fun onSeekToParagraphRequested(paraIndex: Int) {
+        jumpToPara(paraIndex)
+    }
+
+    fun setSpeed(speed: Float) {
+        AppState.setSpeed(speed)
+        if (_state.value.playing) startFocus() // restart stepper immediately at new pace
+    }
+
+    private fun maybeSpeak() {
+        if (!AppState.ttsOn.value) return
+        val ch = chapter ?: return
+        val text = ch.paragraphs.getOrNull(_state.value.paraIndex)?.text ?: return
+        _speakRequest.tryEmit(text)
+    }
+
+    private fun startFocus() {
+        stopFocus()
+        focusJob = viewModelScope.launch {
+            while (true) {
+                val s = _state.value
+                val ch = chapter ?: break
+                if (!s.playing) break
+                val units = s.units.getOrNull(s.paraIndex) ?: break
+                if (units.isEmpty()) {
+                    advancePara()
+                    continue
+                }
+                val para = ch.paragraphs.getOrNull(s.paraIndex) ?: break
+                val dur = Tokenizer.paraDurationMs(para.text.length, AppState.speed.value)
+                val ms = Tokenizer.unitMs(dur, units.size)
+                delay(ms)
+                val now = _state.value
+                if (!now.playing) break
+                if (now.unitIndex + 1 < units.size) {
+                    _state.value = now.copy(unitIndex = now.unitIndex + 1)
+                } else {
+                    advancePara()
+                }
+            }
+        }
+    }
+
+    private fun stopFocus() {
+        focusJob?.cancel()
+        focusJob = null
+    }
+
+    private fun advancePara() {
+        val ch = chapter ?: return
+        val s = _state.value
+        if (s.paraIndex + 1 < ch.paraCount) {
+            val next = s.paraIndex + 1
+            _state.value = s.copy(paraIndex = next, unitIndex = 0)
+            AppState.recordHistory(ch.bookId, ch.index, next)
+            _scrollToPara.tryEmit(next)
+            maybeSpeak()
+        } else {
+            onChapterEnd()
+        }
+    }
+
+    // ---------- chapter end / auto-advance ----------
+
+    private fun onChapterEnd() {
+        stopFocus()
+        speakSeq++
+        _state.value = _state.value.copy(playing = false, chapterEnded = true)
+        val lang = AppState.language.value
+        if (AppState.sleepMode.value == SleepMode.CHAPTER_END) {
+            sleepFinish(chapterEnd = true)
+            return
+        }
+        if (AppState.autoNext.value && hasNextChapter()) {
+            AppState.showToast(com.flowreader.app.ui.I18n.t("toast.chapter.done.auto", lang))
+            startCountdown()
+        } else {
+            AppState.showToast(
+                com.flowreader.app.ui.I18n.t(
+                    if (isLastChapter()) "toast.preview.done" else "toast.chapter.done.manual", lang,
+                ),
+            )
+        }
+    }
+
+    private fun startCountdown() {
+        stopCountdown()
+        _state.value = _state.value.copy(countdown = 3)
+        countdownJob = viewModelScope.launch {
+            for (n in 2 downTo 0) {
+                delay(1000)
+                if (n == 0) {
+                    _state.value = _state.value.copy(countdown = 0)
+                    nextChapter(play = true)
+                } else {
+                    _state.value = _state.value.copy(countdown = n)
+                }
+            }
+        }
+    }
+
+    fun cancelCountdown() {
+        stopCountdown()
+        _state.value = _state.value.copy(countdown = 0)
+        AppState.toast("toast.cancel.auto")
+    }
+
+    private fun stopCountdown() {
+        countdownJob?.cancel()
+        countdownJob = null
+    }
+
+    fun setAutoNext(on: Boolean) {
+        AppState.setAutoNext(on)
+        AppState.toast(if (on) "toast.auto.on" else "toast.auto.off")
+        if (!on) cancelCountdownSilently()
+    }
+
+    private fun cancelCountdownSilently() {
+        stopCountdown()
+        if (_state.value.countdown != 0) _state.value = _state.value.copy(countdown = 0)
+    }
+
+    // ---------- sleep timer ----------
+
+    private fun startSleepTicker() {
+        sleepJob = viewModelScope.launch {
+            while (true) {
+                delay(1000)
+                val mode = AppState.sleepMode.value
+                if (mode == SleepMode.OFF) continue
+                AppState.updateSleepRemaining()
+                val end = AppState.sleepEndMs.value
+                if (end > 0 && System.currentTimeMillis() >= end) {
+                    sleepFinish(chapterEnd = false)
+                }
+            }
+        }
+    }
+
+    fun setSleepMode(mode: SleepMode) {
+        AppState.setSleepMode(mode)
+        val lang = AppState.language.value
+        when (mode) {
+            SleepMode.OFF -> AppState.showToast(com.flowreader.app.ui.I18n.t("toast.sleep.off", lang))
+            SleepMode.CHAPTER_END -> AppState.showToast(com.flowreader.app.ui.I18n.t("toast.sleep.chapter", lang))
+            else -> AppState.showToast(
+                com.flowreader.app.ui.I18n.t("toast.sleep.min", lang, mode.minutes() ?: 0),
+            )
+        }
+    }
+
+    private fun sleepFinish(chapterEnd: Boolean) {
+        pause()
+        stopCountdown()
+        AppState.clearSleep()
+        _state.value = _state.value.copy(sleepFired = true)
+        AppState.showToast(
+            com.flowreader.app.ui.I18n.t(
+                if (chapterEnd) "toast.sleep.fired.chapter" else "toast.sleep.fired",
+                AppState.language.value,
+            ),
+        )
+    }
+
+    /**
+     * One-shot reset for [ReaderState.sleepFired]: the Reader consumes the
+     * flag after triggering the ambience fade-out (item 3), so a later
+     * sleep timer can fire the fade again.
+     */
+    fun consumeSleepFired() {
+        _state.value = _state.value.copy(sleepFired = false)
+    }
+
+    // ---------- panels / minimal / navigation helpers ----------
+
+    fun togglePanel(panel: ReaderPanel) {
+        _state.value = _state.value.copy(
+            panel = if (_state.value.panel == panel) ReaderPanel.NONE else panel,
+        )
+    }
+
+    fun closePanels() {
+        if (_state.value.panel != ReaderPanel.NONE) {
+            _state.value = _state.value.copy(panel = ReaderPanel.NONE)
+        }
+    }
+
+    fun setMinimal(on: Boolean) {
+        _state.value = _state.value.copy(minimal = on)
+        if (on) AppState.toast("toast.minimal")
+    }
+
+    fun setBallHidden(hidden: Boolean) {
+        _state.value = _state.value.copy(ballHidden = hidden)
+        if (hidden) AppState.toast("toast.ball.hidden")
+    }
+
+    /**
+     * Leaving the Reader for Home. Playback is deliberately NOT paused:
+     * the ViewModel is activity-scoped, so TTS / ambience keep playing in
+     * the background and the lock-screen controls stay live; the user stops
+     * playback from the dock or the lock screen. Only the 3 s auto-advance
+     * countdown is cancelled, so no chapter change fires while away.
+     */
+    fun backToHome() {
+        stopCountdown()
+    }
+
+    /** Node-rail jump: scroll to the node's flow position and set the paragraph. */
+    fun jumpToNode(flowIndex: Int, paraIndex: Int?, nodeName: String) {
+        if (paraIndex != null) jumpToPara(paraIndex)
+        _scrollToFlow.tryEmit(flowIndex)
+        AppState.toast("toast.node.jump", AppState.language.value, nodeName)
+    }
+
+    override fun onCleared() {
+        stopFocus()
+        stopCountdown()
+        sleepJob?.cancel()
+        super.onCleared()
+    }
+}

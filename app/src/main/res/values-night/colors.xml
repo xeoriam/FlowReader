@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Night palette: warm paper (eye-care mode) instead of black. -->
+    <color name="orange_accent">#FF7A45</color>
+    <color name="orange_accent_dark">#E85C1F</color>
+    <color name="soft_background">#FFF3ED</color>
+    <color name="pure_white">#F5EFE0</color>
+    <color name="warm_paper">#F5EFE0</color>
+    <color name="ink_text">#2A241F</color>
+    <color name="muted_text">#7A6F64</color>
+    <color name="card_border">#E4D8CB</color>
+</resources>

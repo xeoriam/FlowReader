@@ -1,0 +1,662 @@
+package com.flowreader.app.ui.reader
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.Forest
+import androidx.compose.material.icons.filled.LocationCity
+import androidx.compose.material.icons.filled.Nightlight
+import androidx.compose.material.icons.filled.Park
+import androidx.compose.material.icons.filled.Roofing
+import androidx.compose.material.icons.filled.Umbrella
+import androidx.compose.material.icons.filled.Water
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.Waves
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.Whatshot
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.flowreader.app.FlowReaderApp
+import com.flowreader.app.data.model.SleepMode
+import com.flowreader.app.data.model.minutes
+import com.flowreader.app.ui.AppState
+import com.flowreader.app.ui.FontChoice
+import com.flowreader.app.ui.I18n
+import com.flowreader.app.ui.components.LivelySlider
+import com.flowreader.app.ui.components.PanelHeading
+import com.flowreader.app.ui.components.PanelHint
+import com.flowreader.app.ui.components.SegmentedControl
+import com.flowreader.app.ui.components.StatusLine
+import com.flowreader.app.ui.theme.AccentInk
+import com.flowreader.app.ui.theme.Ink2
+import com.flowreader.app.ui.theme.Ink3
+import com.flowreader.app.ui.theme.InkText
+import com.flowreader.app.ui.theme.LineColor
+import com.flowreader.app.ui.theme.OrangeAccent
+import com.flowreader.app.ui.theme.SoftBackground
+import com.flowreader.app.ui.theme.Surface2
+import com.flowreader.app.ui.theme.Surface3
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+// ---------------------------------------------------------------------------
+// Sound panel — 12 CC0 SpritePilot recordings (§5.1). Tiles toggle the
+// selection state; actual ExoPlayer playback is the audio agent's wiring
+// point (AmbiencePlayer) — see report.
+// ---------------------------------------------------------------------------
+
+data class AmbienceTrack(val id: String, val zh: String, val en: String, val icon: ImageVector)
+
+val AMBIENCE_TRACKS = listOf(
+    AmbienceTrack("rain", "雨声", "Rain", Icons.Filled.Umbrella),
+    AmbienceTrack("ocean", "海浪", "Ocean waves", Icons.Filled.Waves),
+    AmbienceTrack("campfire", "篝火", "Campfire", Icons.Filled.Whatshot),
+    AmbienceTrack("wind", "风声", "Wind", Icons.Filled.Air),
+    AmbienceTrack("forest", "林间鸟鸣", "Forest birds", Icons.Filled.Forest),
+    AmbienceTrack("river", "溪流", "Stream", Icons.Filled.Water),
+    AmbienceTrack("cave", "洞穴滴水", "Cave drips", Icons.Filled.WaterDrop),
+    AmbienceTrack("night", "夏夜", "Summer night", Icons.Filled.Nightlight),
+    AmbienceTrack("desert-wind", "荒漠风声", "Desert wind", Icons.Filled.WbSunny),
+    AmbienceTrack("city-night", "城市夜晚", "City night", Icons.Filled.LocationCity),
+    AmbienceTrack("dungeon", "地穴滴水", "Dungeon drips", Icons.Filled.WaterDrop),
+    AmbienceTrack("rain-roof", "屋檐雨声", "Rain on eaves", Icons.Filled.Roofing),
+)
+
+@Composable
+fun SoundPanel(lang: String) {
+    val active by AppState.ambienceActive.collectAsStateWithLifecycle()
+    val volume by AppState.ambienceVolume.collectAsStateWithLifecycle()
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = I18n.t("pn.sound.h", lang),
+                fontSize = 14.sp, fontWeight = FontWeight.W800, color = InkText,
+                modifier = Modifier.weight(1f),
+            )
+            Text(text = I18n.t("pn.sound.vol", lang), fontSize = 11.sp, color = Ink2)
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.width(110.dp)) {
+                androidx.compose.material3.Slider(
+                    value = volume,
+                    onValueChange = { AppState.setAmbienceVolume(it) },
+                    valueRange = 0f..1f,
+                )
+            }
+            Text(
+                text = "${(volume * 100).toInt()}%",
+                fontSize = 11.sp, fontWeight = FontWeight.W800, color = OrangeAccent,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(4),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.height(190.dp),
+        ) {
+            items(AMBIENCE_TRACKS) { track ->
+                val on = active.contains(track.id)
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (on) SoftBackground else Surface2)
+                        .border(
+                            1.dp,
+                            if (on) OrangeAccent else LineColor,
+                            RoundedCornerShape(14.dp),
+                        )
+                        .clickable {
+                            AppState.toggleAmbience(track.id)
+                            val n = AppState.ambienceActive.value.size
+                            if (n == 0) AppState.toast("toast.ambience.off")
+                            else AppState.toast("toast.ambience.n", lang, n)
+                        }
+                        .padding(vertical = 9.dp, horizontal = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = track.icon,
+                        contentDescription = null,
+                        tint = if (on) AccentInk else InkText,
+                        modifier = Modifier.size(23.dp),
+                    )
+                    Text(
+                        text = if (lang == "en") track.en else track.zh,
+                        fontSize = 11.sp, fontWeight = FontWeight.W600,
+                        color = if (on) AccentInk else InkText,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = I18n.t("pn.sound.real", lang),
+                        fontSize = 9.sp, color = Ink3, textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+        PanelHint(I18n.t("pn.sound.hint", lang))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Voice panel (§4.2). v1: narration is system TTS (voice agent); built-in
+// Kokoro/Piper download + neural synthesis is phase 2 — buttons say so
+// honestly instead of faking a download.
+// ---------------------------------------------------------------------------
+
+@Composable
+fun VoicePanel(lang: String) {
+    val engine by AppState.engine.collectAsStateWithLifecycle()
+    val kokoro by AppState.kokoroVoice.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var diag by remember { mutableStateOf(I18n.t("pn.voice.diag", lang)) }
+    Column {
+        Text(
+            text = I18n.t("pn.voice.h", lang),
+            fontSize = 14.sp, fontWeight = FontWeight.W800, color = InkText,
+        )
+        Spacer(Modifier.height(8.dp))
+        SegmentedControl(
+            options = listOf(I18n.t("pn.engine.builtin", lang), I18n.t("pn.engine.system", lang)),
+            selectedIndex = if (engine == "builtin") 0 else 1,
+            onSelect = { AppState.setEngine(if (it == 0) "builtin" else "system") },
+        )
+        Spacer(Modifier.height(8.dp))
+        if (engine == "builtin") {
+            VoiceRow(
+                title = I18n.t("pn.zh.b", lang), sub = I18n.t("pn.zh.s", lang),
+                lang = lang,
+                onTry = { AppState.toast("toast.try.voice") },
+                onDownload = { AppState.toast("toast.voice.download.later") },
+            )
+            Spacer(Modifier.height(8.dp))
+            VoiceRow(
+                title = I18n.t("pn.en.b", lang), sub = I18n.t("pn.en.s", lang),
+                lang = lang,
+                onTry = { AppState.toast("toast.try.voice") },
+                onDownload = { AppState.toast("toast.voice.download.later") },
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(text = I18n.t("pn.kokoro.sel", lang), fontSize = 12.sp, fontWeight = FontWeight.W700, color = Ink2)
+            Spacer(Modifier.height(6.dp))
+            SegmentedControl(
+                options = listOf("Heart", "Bella", "Michael", "Emma"),
+                selectedIndex = listOf("af_heart", "af_bella", "am_michael", "bf_emma").indexOf(kokoro).coerceAtLeast(0),
+                onSelect = {
+                    AppState.setKokoroVoice(listOf("af_heart", "af_bella", "am_michael", "bf_emma")[it])
+                },
+            )
+        } else {
+            SegmentedControl(
+                options = listOf(
+                    I18n.t("pn.lang.auto", lang),
+                    if (lang == "en") "Chinese" else "中文",
+                    if (lang == "en") "English" else "英文",
+                ),
+                selectedIndex = 0,
+                onSelect = {},
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { AppState.toast("toast.try.voice") }) {
+                Text(I18n.t("pn.try.sys", lang), fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        StatusLine(I18n.t("pn.voice.status.system", lang))
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .border(1.dp, LineColor, RoundedCornerShape(10.dp))
+                .padding(vertical = 7.dp, horizontal = 10.dp),
+        ) {
+            Text(text = diag, fontSize = 11.sp, color = Ink2)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(I18n.t("pn.check.b", lang), fontSize = 13.sp, fontWeight = FontWeight.W700, color = InkText)
+                Text(I18n.t("pn.check.s", lang), fontSize = 11.sp, color = Ink2)
+            }
+            Button(
+                onClick = {
+                    scope.launch {
+                        Chime.play()
+                        diag = I18n.t("toast.chime", lang)
+                        AppState.toast("toast.chime")
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = InkText),
+            ) {
+                Text(I18n.t("pn.check.btn", lang), fontSize = 12.sp, color = Color.White)
+            }
+        }
+        PanelHint(I18n.t("pn.voice.hint", lang))
+    }
+}
+
+@Composable
+private fun VoiceRow(title: String, sub: String, lang: String, onTry: () -> Unit, onDownload: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Surface2)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.W700, color = InkText)
+            Text(sub, fontSize = 11.sp, color = Ink2)
+        }
+        OutlinedButton(onClick = onTry) { Text(I18n.t("btn.try", lang), fontSize = 12.sp) }
+        Spacer(Modifier.width(6.dp))
+        Button(
+            onClick = onDownload,
+            colors = ButtonDefaults.buttonColors(containerColor = InkText),
+        ) { Text(I18n.t("btn.download", lang), fontSize = 12.sp, color = Color.White) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Font panel: i18n toggle + font + size + night (§1.3).
+// Hand → FontFamily.Cursive fallback; Rounded → system sans (A6, no bundled font in v1).
+// ---------------------------------------------------------------------------
+
+@Composable
+fun FontPanel(lang: String) {
+    val fontChoice by AppState.fontChoice.collectAsStateWithLifecycle()
+    val fontSize by AppState.fontSizeSp.collectAsStateWithLifecycle()
+    val nightManual by AppState.nightManual.collectAsStateWithLifecycle()
+    val nightAuto by AppState.nightAuto.collectAsStateWithLifecycle()
+    val night by AppState.night.collectAsStateWithLifecycle()
+    Column {
+        PanelHeading(I18n.t("pn.lang.h", lang))
+        SegmentedControl(
+            options = listOf("中文", "English"),
+            selectedIndex = if (lang == "zh") 0 else 1,
+            onSelect = {
+                val to = if (it == 0) "zh" else "en"
+                AppState.setLanguage(to)
+                // A8 fix: toast names the language just selected.
+                AppState.showToast(
+                    I18n.t("toast.lang", to, I18n.t(if (to == "zh") "toast.lang.zh" else "toast.lang.en", to)),
+                )
+            },
+        )
+        PanelHeading(I18n.t("pn.font.h", lang))
+        SegmentedControl(
+            options = listOf(
+                I18n.t("font.serif", lang), I18n.t("font.sans", lang),
+                I18n.t("font.hand", lang), I18n.t("font.rounded", lang),
+            ),
+            selectedIndex = fontChoice.ordinal,
+            onSelect = { AppState.setFontChoice(FontChoice.entries[it]) },
+        )
+        Spacer(Modifier.height(8.dp))
+        LivelySlider(
+            value = fontSize.toFloat(),
+            onValueChange = { AppState.setFontSizeSp(it.toInt()) },
+            valueRange = 16f..24f,
+            steps = 7,
+            bubbleText = "${fontSize}px",
+        )
+        PanelHeading(I18n.t("pn.night.h", lang))
+        SegmentedControl(
+            options = listOf(I18n.t("pn.night.day", lang), I18n.t("pn.night.on", lang)),
+            selectedIndex = if (night) 1 else 0,
+            onSelect = {
+                val on = it == 1
+                AppState.setNightManual(on)
+                AppState.toast(if (on) "toast.night.on" else "toast.night.off")
+            },
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                val on = !nightAuto
+                AppState.setNightAuto(on)
+                AppState.toast(if (on) "toast.night.auto.on" else "toast.night.auto.off")
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                I18n.t(
+                    "night.auto", lang,
+                    I18n.t(if (nightAuto) "night.auto.on" else "night.auto.off", lang),
+                ),
+                fontSize = 12.sp,
+            )
+        }
+        PanelHint(I18n.t("pn.night.hint", lang))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sleep panel (§4.5)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun SleepPanel(lang: String, vm: ReaderViewModel) {
+    val mode by AppState.sleepMode.collectAsStateWithLifecycle()
+    val remaining by AppState.sleepRemainingMin.collectAsStateWithLifecycle()
+    val options = listOf(
+        SleepMode.MIN_15 to I18n.t("sl.15", lang),
+        SleepMode.MIN_30 to I18n.t("sl.30", lang),
+        SleepMode.MIN_45 to I18n.t("sl.45", lang),
+        SleepMode.MIN_60 to I18n.t("sl.60", lang),
+        SleepMode.CHAPTER_END to I18n.t("sl.chapter", lang),
+        SleepMode.OFF to I18n.t("sl.off", lang),
+    )
+    Column {
+        Text(
+            text = I18n.t("pn.sleep.h", lang),
+            fontSize = 14.sp, fontWeight = FontWeight.W800, color = InkText,
+        )
+        Spacer(Modifier.height(8.dp))
+        // 3-column × 2-row grid
+        for (row in 0..1) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (col in 0..2) {
+                    val (m, label) = options[row * 3 + col]
+                    val selected = mode == m
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) InkText else Surface2)
+                            .border(1.dp, if (selected) InkText else LineColor, RoundedCornerShape(10.dp))
+                            .clickable { vm.setSleepMode(m) }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label, fontSize = 12.sp, fontWeight = FontWeight.W700,
+                            color = if (selected) Color.White else InkText,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        StatusLine(
+            when (mode) {
+                SleepMode.OFF -> I18n.t("pn.sleep.off", lang)
+                SleepMode.CHAPTER_END -> I18n.t("pn.sleep.on.chapter", lang)
+                else -> I18n.t("pn.sleep.on", lang, mode.minutes() ?: 0, remaining)
+            },
+        )
+        PanelHint(I18n.t("pn.sleep.hint", lang))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Nodes panel: review nodes + bookmarks + history (§3.4)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun NodesPanel(lang: String, vm: ReaderViewModel) {
+    val chapter = vm.chapter()
+    val nodesMap by AppState.nodes.collectAsStateWithLifecycle()
+    val bookmarks by AppState.bookmarks.collectAsStateWithLifecycle()
+    val history by AppState.history.collectAsStateWithLifecycle()
+    val note by AppState.bookmarkNote.collectAsStateWithLifecycle()
+    val state by vm.state.collectAsStateWithLifecycle()
+    val nodes = chapter?.let { nodesMap[it.id].orEmpty() }.orEmpty()
+
+    // Item 5: nodes JSON export/import via the Storage Access Framework.
+    // Export writes the Room nodes for the current book; import applies a
+    // JSON document back to Room (matched by id or original name) and then
+    // refreshes the in-memory node map so renames/deletes show at once.
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val bookId = chapter?.bookId
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null || bookId == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val repo = (context.applicationContext as FlowReaderApp).container.bookRepository
+            val json = repo.exportNodesJson(bookId)
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                AppState.toast("toast.node.exported")
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null || bookId == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val repo = (context.applicationContext as FlowReaderApp).container.bookRepository
+            val json = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader().use { it?.readText() }
+            }.getOrNull() ?: return@launch
+            val matched = repo.importNodesJson(bookId, json)
+            when {
+                matched < 0 -> AppState.toast("toast.node.invalid")
+                matched == 0 -> AppState.toast("toast.node.none")
+                else -> {
+                    AppState.refreshActiveBook()
+                    AppState.toast("toast.node.imported", AppState.language.value, matched)
+                }
+            }
+        }
+    }
+    Column {
+        Text(
+            text = I18n.t("pn.nodes.h", lang),
+            fontSize = 14.sp, fontWeight = FontWeight.W800, color = InkText,
+        )
+        Spacer(Modifier.height(8.dp))
+        if (nodes.isEmpty()) {
+            Text(text = "—", fontSize = 12.sp, color = Ink3)
+        }
+        nodes.forEach { node ->
+            NodeRow(lang, node, chapter?.id ?: "") { newName ->
+                if (chapter != null) {
+                    AppState.renameNode(chapter.id, node.id, newName)
+                    AppState.toast("toast.node.renamed")
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { exportLauncher.launch("flowreader-nodes.json") },
+                modifier = Modifier.weight(1f),
+            ) { Text(I18n.t("pn.nodes.exp", lang), fontSize = 12.sp) }
+            OutlinedButton(
+                onClick = { importLauncher.launch(arrayOf("application/json")) },
+                modifier = Modifier.weight(1f),
+            ) { Text(I18n.t("pn.nodes.imp", lang), fontSize = 12.sp) }
+        }
+        PanelHint(I18n.t("pn.nodes.hint", lang))
+        PanelHeading(I18n.t("pn.bm.h", lang))
+        BasicTextField(
+            value = note,
+            onValueChange = { AppState.setBookmarkNote(it) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Surface2)
+                .padding(10.dp),
+            singleLine = true,
+            decorationBox = { inner ->
+                if (note.isEmpty()) Text(I18n.t("pn.bm.ph", lang), fontSize = 12.sp, color = Ink3)
+                inner()
+            },
+        )
+        Spacer(Modifier.height(6.dp))
+        Button(
+            onClick = {
+                val ch = vm.chapter() ?: return@Button
+                val para = ch.paragraphs.getOrNull(state.paraIndex) ?: return@Button
+                AppState.addBookmark(ch.bookId, ch.index, state.paraIndex, para.text, note)
+                AppState.toast(
+                    "toast.bm.added", lang,
+                    if (lang == "en") ch.shortEn else ch.shortZh, state.paraIndex + 1,
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = OrangeAccent),
+        ) {
+            Text(I18n.t("pn.bm.add", lang), fontSize = 13.sp, color = Color.White)
+        }
+        Spacer(Modifier.height(6.dp))
+        if (bookmarks.isEmpty()) {
+            Text(I18n.t("pn.bm.empty", lang), fontSize = 11.sp, color = Ink3, lineHeight = 17.sp)
+        }
+        bookmarks.forEach { bm ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = bm.snippet,
+                        fontSize = 12.sp, color = InkText,
+                    )
+                    if (bm.note.isNotEmpty()) {
+                        Text(text = bm.note, fontSize = 11.sp, color = Ink2)
+                    }
+                }
+                OutlinedButton(onClick = {
+                    vm.loadChapterByNumber(
+                        AppState.book.value?.chapters?.getOrNull(bm.chapterIndex)?.number ?: 2,
+                        para = bm.paraIndex, silent = true,
+                    )
+                    AppState.toast("toast.bm.jump")
+                }) { Text(I18n.t("pn.bm.jump", lang), fontSize = 11.sp) }
+                Spacer(Modifier.width(4.dp))
+                OutlinedButton(onClick = {
+                    AppState.deleteBookmark(bm.id)
+                    AppState.toast("toast.bm.deleted")
+                }) { Text(I18n.t("pn.nodes.delete", lang), fontSize = 11.sp) }
+            }
+        }
+        PanelHeading(I18n.t("pn.hist.h", lang))
+        if (history.isEmpty()) {
+            Text(I18n.t("pn.hist.empty", lang), fontSize = 11.sp, color = Ink3, lineHeight = 17.sp)
+        }
+        val fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+        history.forEach { h ->
+            val ch = AppState.book.value?.chapters?.getOrNull(h.chapterIndex)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = if (lang == "en") (ch?.titleEn ?: "") else (ch?.titleZh ?: ""),
+                        fontSize = 12.sp, color = InkText, fontWeight = FontWeight.W600,
+                    )
+                    Text(
+                        text = I18n.t("para.counter", lang, h.paraIndex + 1, ch?.paraCount ?: 0) +
+                            " · " + fmt.format(Date(h.time)),
+                        fontSize = 11.sp, color = Ink2,
+                    )
+                }
+                OutlinedButton(onClick = {
+                    vm.loadChapterByNumber(ch?.number ?: 2, para = h.paraIndex, silent = true)
+                    AppState.toast("toast.resume")
+                }) { Text(I18n.t("pn.hist.resume", lang), fontSize = 11.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NodeRow(lang: String, node: com.flowreader.app.data.model.ReviewNode, chapterId: String, onRename: (String) -> Unit) {
+    var text by remember(node.id, node.name) { mutableStateOf(node.name) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicTextField(
+            value = text,
+            onValueChange = { text = it },
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (node.deleted) Surface3 else Surface2)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontSize = 12.sp,
+                color = if (node.deleted) Ink3 else InkText,
+            ),
+        )
+        Spacer(Modifier.width(6.dp))
+        if (node.deleted) {
+            Text(
+                text = I18n.t("pn.nodes.deleted", lang),
+                fontSize = 11.sp, color = Ink3,
+            )
+            Spacer(Modifier.width(6.dp))
+            OutlinedButton(onClick = {
+                AppState.restoreNode(chapterId, node.id)
+                AppState.toast("toast.node.restored")
+            }) { Text(I18n.t("pn.nodes.restore", lang), fontSize = 11.sp) }
+        } else {
+            OutlinedButton(onClick = {
+                onRename(text)
+            }) { Text(if (lang == "en") "Save" else "保存", fontSize = 11.sp) }
+            Spacer(Modifier.width(4.dp))
+            OutlinedButton(onClick = {
+                AppState.deleteNode(chapterId, node.id)
+                AppState.toast("toast.node.deleted")
+            }) { Text(I18n.t("pn.nodes.delete", lang), fontSize = 11.sp) }
+        }
+    }
+}

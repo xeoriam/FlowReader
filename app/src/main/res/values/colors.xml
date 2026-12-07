@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FlowReader palette, matching the web preview. -->
+    <color name="orange_accent">#FF7A45</color>
+    <color name="orange_accent_dark">#E85C1F</color>
+    <color name="soft_background">#FFF3ED</color>
+    <color name="pure_white">#FFFFFF</color>
+    <color name="warm_paper">#F5EFE0</color>
+    <color name="ink_text">#1F1B18</color>
+    <color name="muted_text">#8A7F78</color>
+    <color name="card_border">#F0E6DE</color>
+</resources>
