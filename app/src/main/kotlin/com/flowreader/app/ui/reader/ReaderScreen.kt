@@ -594,13 +594,13 @@ private fun ParagraphItem(
                                 if (isFocus) Modifier
                                     .clip(shape)
                                     .background(bg)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
                                     .onGloballyPositioned { coords ->
                                         val pos = coords.positionInRoot()
                                         onFocusUnitPositioned(pos.y + coords.size.height / 2f)
                                     }
-                                else Modifier
+                                else Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                             )
-                            .padding(horizontal = 4.dp, vertical = 3.dp)
                             .clickable { onUnitTap(ui) },
                     )
                 }
