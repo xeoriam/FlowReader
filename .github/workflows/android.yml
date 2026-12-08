@@ -9,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    if: github.ref_name != 'ci-build-log'
     permissions:
       contents: write
     steps:
@@ -46,7 +47,20 @@ jobs:
           download "zh_CN-huayan-medium.onnx.json" "4822"
 
       - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee build.log
+
+      - name: Publish build log on failure
+        if: failure()
+        run: |
+          [ -f build.log ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B ci-build-log
+          git add -f build.log
+          git commit -m "ci: build log for ${GITHUB_SHA::7}"
+          git push -f origin ci-build-log
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4

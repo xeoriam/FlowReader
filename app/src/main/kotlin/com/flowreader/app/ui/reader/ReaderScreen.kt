@@ -234,28 +234,40 @@ private fun NormalReader(
 
     fun targetCenterY(): Float = listTopInRoot + listHeightPx * 0.38f
 
-    // 切段 / 点段落跳转：先把段落 item 滚到视口中间附近（避免顶对齐“跳一页”）。
-    LaunchedEffect(state.paraIndex) {
+    // 切段 / 点段落跳转：把目标段落顶部放到视口约 35% 处（不是顶对齐，避免“跳一页”）。
+    // 注意两点：① LazyColumn 第 0 项是章节标题，段落块从 index 1 开始；
+    // ② scrollOffset 为负数才表示“item 停在视口偏下的位置”，正数会把 item 顶出屏幕。
+    var scrollSettling by remember { mutableStateOf(false) }
+    LaunchedEffect(state.paraIndex, listHeightPx > 0f) {
+        if (listHeightPx <= 0f) return@LaunchedEffect
+        scrollSettling = true
         focusCenterInRoot = null
         val flow = chapter.paragraphs.getOrNull(state.paraIndex)?.flowIndex ?: 0
-        val targetIndex = (3 + flow).coerceAtLeast(0)
-        val offset = (listHeightPx * 0.35f).toInt().coerceAtLeast(0)
-        runCatching { listState.animateScrollToItem(targetIndex, scrollOffset = offset) }
+        val offset = -((listHeightPx * 0.35f).toInt().coerceAtLeast(0))
+        try {
+            listState.animateScrollToItem((1 + flow).coerceAtLeast(0), scrollOffset = offset)
+        } catch (_: Exception) {
+            // 快速切章/取消动画时忽略
+        } finally {
+            scrollSettling = false
+        }
     }
     // 来自 ViewModel 的显式滚动（节点跳转等）。
     LaunchedEffect(Unit) {
         viewModel.scrollToFlow.collect { flow ->
-            val offset = (listHeightPx * 0.35f).toInt().coerceAtLeast(0)
-            runCatching { listState.animateScrollToItem((3 + flow).coerceAtLeast(0), scrollOffset = offset) }
+            val offset = -((listHeightPx * 0.35f).toInt().coerceAtLeast(0))
+            runCatching { listState.animateScrollToItem((1 + flow).coerceAtLeast(0), scrollOffset = offset) }
         }
     }
-    // 段内 unit 推进：focus 浮块偏离中间舒适区时，小步平移跟随（不跳跃）。
-    LaunchedEffect(state.paraIndex, state.unitIndex, focusCenterInRoot) {
+    // 段内 unit 推进：focus 浮块偏离中间舒适区时，小幅平移跟随（不跳跃）。
+    // scrollSettling 期间让位给上面的整段定位动画，避免两个滚动动画互相取消。
+    LaunchedEffect(state.paraIndex, state.unitIndex, focusCenterInRoot, scrollSettling) {
+        if (scrollSettling) return@LaunchedEffect
         val center = focusCenterInRoot ?: return@LaunchedEffect
         if (listHeightPx <= 0f) return@LaunchedEffect
         val target = targetCenterY()
         val delta = center - target
-        val comfort = listHeightPx * 0.10f
+        val comfort = listHeightPx * 0.06f
         if (abs(delta) > comfort) {
             runCatching { listState.animateScrollBy(delta) }
         }

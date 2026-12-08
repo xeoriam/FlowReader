@@ -80,7 +80,7 @@ import org.json.JSONObject
  * without it every download fails with a permission error, reported as
  * [DownloadState.Failed] (never silent).
  */
-class EngineDownloader private constructor(appContext: Context) {
+class EngineDownloader private constructor(private val appContext: Context) {
 
     enum class EngineId(val dirName: String) {
         PIPER_ZH("piper-zh"),
@@ -191,10 +191,10 @@ class EngineDownloader private constructor(appContext: Context) {
     /** assets 里是否带有该引擎的模型文件（轻量检查：可打开即可；严格大小在复制时校验）。 */
     fun hasBundledAssets(engine: EngineId): Boolean {
         val dir = bundledAssetDir(engine) ?: return false
-        val files = filesFor(engine)
-        return files.all { f ->
-            runCatching { appContext.assets.open("$dir/${f.fileName}").use { it.read() }; true }.getOrDefault(false)
-        }
+        // 只查 assets 目录清单：绝不能把 63MB 模型读进内存（会 OOM / 卡主线程）。
+        val names = runCatching { appContext.assets.list(dir)?.toSet().orEmpty() }.getOrDefault(emptySet())
+        if (names.isEmpty()) return false
+        return filesFor(engine).all { it.fileName in names }
     }
 
     /**
@@ -622,7 +622,6 @@ class EngineDownloader private constructor(appContext: Context) {
             }
             when {
                 onDisk -> DownloadState.Downloaded(NeuralVoices.totalBytes(files))
-                hasBundledAssets(engine) -> DownloadState.Downloaded(NeuralVoices.totalBytes(files)) // bundled in APK: ready (copy happens in init)
                 saved?.optString(engine.name) == "failed" ->
                     DownloadState.Failed("上次下载未完成 · 请重试")
                 else -> DownloadState.NotDownloaded
